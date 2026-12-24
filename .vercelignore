@@ -1,0 +1,12 @@
+# Não envia para o Vercel o que não é necessário no build do front-end.
+node_modules
+web/node_modules
+web/dist
+web/android
+web/ios
+web/.env
+web/.env.*
+server/data
+.env
+.env.*
+!.env.example

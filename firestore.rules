@@ -1,0 +1,169 @@
+rules_version = '2';
+
+// Regras do Cloud Firestore do NutriPlano.
+//
+// Premissas:
+// - O documento users/{uid} tem o mesmo ID do UID no Firebase Auth e guarda o papel
+//   (admin | nutritionist | client). Os IDs atuais (u_admin, u_nutri, u_ana, ...) já
+//   foram escolhidos pensando nessa correspondência.
+// - clients/{clientId} usa o UID do paciente como ID; as subcoleções ficam sob ele.
+// - O servidor (Admin SDK / REST com token de serviço) ignora estas regras.
+// - Enquanto o Firebase Auth não tiver contas criadas, todo acesso de cliente é negado.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function currentUser() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function currentRole() {
+      return isSignedIn() ? currentUser().role : '';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && currentRole() == 'admin';
+    }
+
+    function isStaff() {
+      return isSignedIn() && currentRole() in ['admin', 'nutritionist'];
+    }
+
+    function ownsClient(clientId) {
+      return isSignedIn() && request.auth.uid == clientId;
+    }
+
+    function managesClient(clientId) {
+      return isSignedIn() && (
+        currentRole() == 'admin' ||
+        (
+          currentRole() == 'nutritionist' &&
+          get(/databases/$(database)/documents/clients/$(clientId)).data.nutritionistId == request.auth.uid
+        )
+      );
+    }
+
+    function canReadClient(clientId) {
+      return ownsClient(clientId) || managesClient(clientId);
+    }
+
+    function planClientId(planId) {
+      return get(/databases/$(database)/documents/plans/$(planId)).data.clientId;
+    }
+
+    function managesPlan(planId) {
+      return isSignedIn() && (
+        currentRole() == 'admin' ||
+        (
+          currentRole() == 'nutritionist' &&
+          get(/databases/$(database)/documents/plans/$(planId)).data.nutritionistId == request.auth.uid
+        )
+      );
+    }
+
+    // Constantes do app (slots, presets, categorias): leitura para autenticados.
+    match /config/{docId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // Metadados da carga: visíveis apenas para a equipe.
+    match /meta/{docId} {
+      allow read: if isStaff();
+      allow write: if false;
+    }
+
+    // Perfis: documento users/{uid}. Escrita somente pelo servidor/Admin SDK.
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow write: if false;
+    }
+
+    // Banco de alimentos: leitura para autenticados, escrita pela equipe.
+    match /foods/{foodId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isStaff();
+    }
+
+    // Pacientes e suas subcoleções (peso, mensagens e refeições concluídas).
+    match /clients/{clientId} {
+      allow read: if isSignedIn() && canReadClient(clientId);
+      allow create: if isSignedIn() && (
+        currentRole() == 'admin' ||
+        (currentRole() == 'nutritionist' && request.resource.data.nutritionistId == request.auth.uid)
+      );
+      allow update: if managesClient(clientId);
+      allow delete: if isAdmin();
+
+      match /weightLogs/{logId} {
+        allow read: if isSignedIn() && canReadClient(clientId);
+        allow create, update: if ownsClient(clientId) || managesClient(clientId);
+        allow delete: if managesClient(clientId);
+      }
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && canReadClient(clientId);
+        allow create: if isSignedIn()
+          && canReadClient(clientId)
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.senderRole == currentRole()
+          && request.resource.data.get('readAt', null) == null;
+        allow update: if isSignedIn()
+          && canReadClient(clientId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt']);
+        allow delete: if false;
+      }
+
+      match /mealCompletions/{date} {
+        allow read: if isSignedIn() && canReadClient(clientId);
+        allow create, update: if ownsClient(clientId);
+        allow delete: if ownsClient(clientId) || managesClient(clientId);
+      }
+    }
+
+    // Cardápios e seus dias (refeições + itens).
+    match /plans/{planId} {
+      allow read: if isSignedIn() && (
+        isAdmin() || managesClient(resource.data.clientId) || ownsClient(resource.data.clientId)
+      );
+      allow create: if isSignedIn() && (
+        currentRole() == 'admin' ||
+        (currentRole() == 'nutritionist' && request.resource.data.nutritionistId == request.auth.uid)
+      );
+      allow update, delete: if managesPlan(planId);
+
+      match /days/{weekday} {
+        allow read: if isSignedIn() && (
+          managesPlan(planId) || ownsClient(planClientId(planId))
+        );
+        allow write: if managesPlan(planId);
+      }
+    }
+
+    // Listas de compras calculadas: paciente só altera os itens conferidos.
+    match /shoppingLists/{listId} {
+      allow read: if isSignedIn() && (
+        isAdmin() ||
+        managesClient(resource.data.clientId) ||
+        ownsClient(resource.data.clientId)
+      );
+      allow create, delete: if false;
+      allow update: if isSignedIn() && (
+        managesClient(resource.data.clientId) ||
+        (
+          ownsClient(resource.data.clientId) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkedFoodIds', 'updatedAt']) &&
+          request.resource.data.checkedFoodIds is list
+        )
+      );
+    }
+
+    // Qualquer outro caminho permanece bloqueado para clientes.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

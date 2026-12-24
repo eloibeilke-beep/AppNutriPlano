@@ -1,0 +1,43 @@
+# Blueprint do Render para a API do NutriPlano (Express + SQLite com disco persistente).
+#
+# Por que não no Vercel? O backend usa SQLite em arquivo (better-sqlite3) e um
+# servidor Express contínuo. Funções serverless do Vercel têm disco efêmero
+# (perde dados a cada cold start/deploy), então a API fica no Render com um
+# Persistent Disk e o front-end (web/) fica no Vercel.
+#
+# Como usar:
+# 1. Suba o repositório para o GitHub.
+# 2. No Render: New > Blueprint > selecione o repositório.
+# 3. Informe CLIENT_ORIGINS (ex.: https://seu-app.vercel.app) e SUPERADMIN_PASSWORD.
+# 4. Copie a URL pública do serviço (https://nutriplano-api.onrender.com) e
+#    configure VITE_API_URL no projeto do Vercel.
+#
+# Observação: Persistent Disks exigem plano pago (Starter ou superior).
+services:
+  - type: web
+    name: nutriplano-api
+    runtime: node
+    plan: starter
+    region: virginia
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DB_PATH
+        value: /var/data/nutriplano.db
+      - key: SUPERADMIN_NAME
+        value: Administrador NutriPlano
+      - key: SUPERADMIN_EMAIL
+        value: admin@nutriplano.app
+      - key: SUPERADMIN_PASSWORD
+        sync: false
+      - key: CLIENT_ORIGINS
+        sync: false
+    disk:
+      name: nutriplano-data
+      mountPath: /var/data
+      sizeGB: 1

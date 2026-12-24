@@ -1,0 +1,32 @@
+{
+  "name": "nutriplano",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NutriPlano — planejamento nutricional, cardápios semanais, lista de compras com fator de cocção e orientação nutricionista-paciente.",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "concurrently -n API,WEB -c green,cyan \"npm run dev -w server\" \"npm run dev -w web\"",
+    "build": "npm run build -w web",
+    "start": "npm run start -w server",
+    "seed": "npm run seed -w server",
+    "firebase:seed": "node scripts/firebase-seed.mjs",
+    "superadmin": "node server/src/superadmin-cli.js",
+    "firebase:auth-import": "node scripts/firebase-auth-import.mjs",
+    "firebase:deploy": "firebase deploy --only firestore:rules,firestore:indexes --project appnutriplano",
+    "test": "npm run test -w server",
+    "icons": "node scripts/generate-icons.mjs",
+    "cap:sync": "npm run cap:sync -w web",
+    "cap:android": "npm run cap:android -w web",
+    "cap:ios": "npm run cap:ios -w web"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "sharp": "^0.35.6"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

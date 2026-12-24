@@ -1,0 +1,39 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const serverRoot = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(serverRoot, '..');
+
+// Carrega .env da raiz do projeto ou da pasta server, se existirem.
+for (const envFile of [path.join(repoRoot, '.env'), path.join(serverRoot, '.env')]) {
+  if (fs.existsSync(envFile) && typeof process.loadEnvFile === 'function') {
+    try {
+      process.loadEnvFile(envFile);
+    } catch (error) {
+      console.warn(`[env] não foi possível carregar ${envFile}:`, error.message);
+    }
+  }
+}
+
+const { seedIfEmpty } = await import('./seed.js');
+seedIfEmpty();
+
+// Bancos já existentes (anteriores ao superadmin) recebem a conta padrão uma única vez.
+const { ensureSuperadmin } = await import('./superadmin.js');
+const superadmin = ensureSuperadmin();
+if (superadmin.created) {
+  console.log(`  [superadmin] Conta criada: ${superadmin.email}`);
+}
+
+const { default: app } = await import('./app.js');
+const port = Number(process.env.PORT) || 4000;
+
+app.listen(port, () => {
+  console.log(`\n  NutriPlano API rodando em http://localhost:${port}`);
+  console.log('  Contas de demonstração:');
+  console.log(`    Superadmin     ${superadmin.email}  / (SUPERADMIN_PASSWORD ou admin123)`);
+  console.log('    Nutricionista  nutri@nutriplano.app  / nutri123');
+  console.log('    Paciente       ana@nutriplano.app    / cliente123\n');
+});
