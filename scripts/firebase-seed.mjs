@@ -26,12 +26,13 @@
  */
 
 import Database from 'better-sqlite3';
-import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CATEGORY_ORDER, calcPurchaseForFood, calcShopping, formatISODate, round } from '../server/src/calc.js';
+import { getFirestoreAccessToken } from '../server/src/firebaseAuth.js';
+import { buildUserIds } from '../server/src/firebaseIds.js';
 import {
   MEALS_PER_DAY_OPTIONS,
   PERIOD_ORDER,
@@ -66,16 +67,8 @@ const WEEKDAYS = [
   'Domingo',
 ];
 
-// IDs legíveis e determinísticos. Também servem como UID quando o Firebase Auth for ativado.
-const KNOWN_UIDS = {
-  'admin@nutriplano.app': 'u_admin',
-  'nutri@nutriplano.app': 'u_nutri',
-  'ana@nutriplano.app': 'u_ana',
-  'carlos@nutriplano.app': 'u_carlos',
-  'juliana@nutriplano.app': 'u_juliana',
-  'rafael@nutriplano.app': 'u_rafael',
-  'fernanda@nutriplano.app': 'u_fernanda',
-};
+// IDs de `users/{uid}` compartilhados com a API (veja server/src/firebaseIds.js).
+export { buildUserIds };
 
 function readOption(name) {
   const index = process.argv.indexOf(name);
@@ -141,31 +134,6 @@ function calcTotals(items) {
     fat: round(totals.fat, 1),
     fiber: round(totals.fiber, 1),
   };
-}
-
-export function buildUserIds(users) {
-  const map = new Map();
-  const used = new Set();
-  for (const user of users) {
-    const email = String(user.email || '').toLowerCase();
-    const known = KNOWN_UIDS[email];
-    if (known && !used.has(known)) {
-      used.add(known);
-      map.set(user.id, known);
-      continue;
-    }
-    const local = email.split('@')[0].replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || `user_${user.id}`;
-    const base = known || `u_${local}`;
-    let candidate = base;
-    let suffix = user.id;
-    while (used.has(candidate)) {
-      candidate = `${base}_${suffix}`;
-      suffix += 1;
-    }
-    used.add(candidate);
-    map.set(user.id, candidate);
-  }
-  return map;
 }
 
 function loadSqlite(dbFile) {
@@ -581,21 +549,14 @@ function toWrite(projectId, doc) {
   };
 }
 
-function getAccessToken() {
-  const fromEnv = process.env.FIREBASE_ACCESS_TOKEN || process.env.GOOGLE_OAUTH_ACCESS_TOKEN;
-  if (fromEnv) return fromEnv.trim();
+async function getAccessToken() {
   try {
-    const output = execSync('gcloud auth print-access-token', {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
-    const token = output.split(/\s+/).filter(Boolean).pop();
-    if (!token) throw new Error('token vazio');
-    return token;
-  } catch {
+    return await getFirestoreAccessToken();
+  } catch (error) {
     console.error(
-      'Não foi possível obter um token do Google.\n' +
-        'Rode "gcloud auth login" ou defina FIREBASE_ACCESS_TOKEN com um token OAuth válido.',
+      error?.message ||
+        'Não foi possível obter um token do Google.\n' +
+          'Defina FIREBASE_SERVICE_ACCOUNT_JSON, FIREBASE_ACCESS_TOKEN ou rode "gcloud auth login".',
     );
     process.exit(1);
   }
@@ -636,7 +597,7 @@ async function main() {
     return;
   }
 
-  const token = getAccessToken();
+  const token = await getAccessToken();
   const writes = docs.map((doc) => toWrite(PROJECT_ID, doc));
   const CHUNK_SIZE = 200;
   for (let index = 0; index < writes.length; index += CHUNK_SIZE) {

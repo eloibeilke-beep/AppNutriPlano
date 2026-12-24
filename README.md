@@ -64,7 +64,7 @@ Períodos: **Matutino** (café da manhã, lanche da manhã), **Meio-dia** (almo�
 - **Backend** — Node.js 22+, Express 5, SQLite (`better-sqlite3`), autenticação JWT, validação com Zod, `helmet`, CORS e rate limit no login. Serve o build do front-end em produção.
 - **Front-end** — React 19, Vite 8, TypeScript, Tailwind CSS v4, React Router 7, `lucide-react`. Fontes locais (Fraunces + Plus Jakarta Sans), sem dependências de CDN.
 - **App** — o mesmo SPA empacotado com **Capacitor 8** (`web/android` e `web/ios`) e instalável como **PWA** (manifest + service worker).
-- **Testes** — Vitest + Supertest (29 testes de cálculo e de API).
+- **Testes** — Vitest + Supertest (39 testes de cálculo, API e sincronização Firestore).
 
 ```
 .
@@ -152,11 +152,12 @@ O servidor Express entrega o build do front-end, o manifest, o service worker e 
 **Blueprint (recomendado):** suba o repositório no GitHub, no Render escolha **New → Blueprint** e selecione o repositório. O [`render.yaml`](render.yaml) cria o serviço `nutriplano-api` com Node 22, health check em `/api/health`, disco persistente de 1 GB em `/var/data` e `DB_PATH=/var/data/nutriplano.db`. Na criação, informe:
 
 - `SUPERADMIN_PASSWORD`: senha forte do superadmin (`admin@nutriplano.app`);
-- `CLIENT_ORIGINS`: a URL pública do front-end no Vercel (ex.: `https://nutriplano.vercel.app`), que você pode preencher depois em **Environment**.
+- `CLIENT_ORIGINS`: a URL pública do front-end no Vercel (ex.: `https://nutriplano.vercel.app`), que você pode preencher depois em **Environment**;
+- `FIREBASE_SERVICE_ACCOUNT_JSON`: JSON da conta de serviço do Firebase (pode ser em texto ou base64) com permissão no Cloud Firestore, para que contas de nutricionista criadas/editadas/excluídas em **Equipe** sejam sincronizadas em tempo real com `users/{uid}` no Firestore. Sem essa variável, a gestão de equipe continua funcionando no SQLite, mas o Firestore não é atualizado (a resposta da API traz `firestore.synced: false` e o painel mostra um aviso).
 
 O `JWT_SECRET` é gerado automaticamente. O plano **Starter** (pago) é necessário porque discos persistentes não existem no plano gratuito. Ao final, copie a URL pública do serviço, ex.: `https://nutriplano-api.onrender.com`, e confirme `GET https://nutriplano-api.onrender.com/api/health`.
 
-**Manual:** crie um Web Service apontando para o repositório, com Build Command `npm install`, Start Command `npm start` e as variáveis `NODE_VERSION=22`, `JWT_SECRET`, `DB_PATH=/var/data/nutriplano.db`, `SUPERADMIN_NAME`, `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD` e `CLIENT_ORIGINS`; adicione um Persistent Disk montado em `/var/data`. Mantenha **uma única instância** (o SQLite não compartilha o arquivo entre instâncias).
+**Manual:** crie um Web Service apontando para o repositório, com Build Command `npm install`, Start Command `npm start` e as variáveis `NODE_VERSION=22`, `JWT_SECRET`, `DB_PATH=/var/data/nutriplano.db`, `SUPERADMIN_NAME`, `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD`, `CLIENT_ORIGINS`, `FIREBASE_PROJECT_ID=appnutriplano` e `FIREBASE_SERVICE_ACCOUNT_JSON`; adicione um Persistent Disk montado em `/var/data`. Mantenha **uma única instância** (o SQLite não compartilha o arquivo entre instâncias).
 
 ### 2. Front-end no Vercel
 
@@ -250,6 +251,25 @@ npm run firebase:deploy              # publica firestore.rules e firestore.index
 ```
 
 O script `scripts/firebase-seed.mjs` lê `server/data/nutriplano.db`, recalcula totais e listas de compras com as mesmas fórmulas do servidor e grava via API REST do Firestore em lotes de 200 documentos. Rodar de novo atualiza os documentos existentes (documentos antigos que mudaram de ID não são removidos automaticamente).
+
+### Sincronização das contas de equipe (tempo real)
+
+As rotas `POST /api/staff`, `PUT /api/staff/:id` e `DELETE /api/staff/:id` (tela **Equipe** do superadmin) sincronizam automaticamente o documento `users/{uid}` no Firestore usando o mesmo UID determinístico do seed (`buildUserIds` em `server/src/firebaseIds.js`). Ao trocar o e-mail de uma nutricionista, o documento antigo também é removido; ao excluir a conta, o documento correspondente é apagado do Firestore (404 conta como já removido).
+
+Autenticação da sincronização (`server/src/firebaseAuth.js`), em ordem:
+
+1. `FIREBASE_SERVICE_ACCOUNT_JSON` / `FIREBASE_SERVICE_ACCOUNT` / `GOOGLE_SERVICE_ACCOUNT_JSON`: JSON da conta de serviço em texto ou base64 (recomendado no Render). Crie em **Console do Firebase → Configurações do projeto → Contas de serviço → Gerar nova chave privada** e dê à conta acesso ao Cloud Firestore (ex.: papel **Cloud Datastore User**).
+2. `GOOGLE_APPLICATION_CREDENTIALS`: caminho de um arquivo JSON de conta de serviço.
+3. `FIREBASE_ACCESS_TOKEN` / `GOOGLE_OAUTH_ACCESS_TOKEN`: token OAuth pronto.
+4. `gcloud auth print-access-token`: usado automaticamente em desenvolvimento local quando `gcloud auth login` está ativo.
+
+Para gerar o base64 no PowerShell (cole o resultado em `FIREBASE_SERVICE_ACCOUNT_JSON`):
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("serviceAccountKey.json"))
+```
+
+A sincronização é **best-effort**: se o Firebase falhar ou falte credencial, a conta continua sendo criada/editada/excluída no SQLite e a resposta da API inclui `firestore: { synced: false, error: "..." }`; a tela **Equipe** mostra um toast de aviso. Defina `FIREBASE_SYNC_DISABLED=1` para desligar (os testes usam isso). Pacientes, cardápios, mensagens e demais coleções continuam sendo copiados apenas por `npm run firebase:seed`.
 
 ---
 
@@ -389,5 +409,5 @@ Observações:
 - **App nativo**: requer `VITE_API_URL` configurada e um servidor acessível pelo aparelho (HTTPS em produção). O APK de debug foi compilado; a execução em dispositivo/emulador não foi testada aqui porque não havia nenhum conectado nesta máquina. O build iOS não foi executado (requer macOS/Xcode).
 - **Impressão da lista de compras** usa o diálogo de impressão do navegador (salvar como PDF); não há geração de PDF no servidor.
 - **Sem migrações formais de banco**: o schema é criado com `CREATE TABLE IF NOT EXISTS`; alterações futuras de colunas pedem migração.
-- **Firebase**: o Cloud Firestore já está criado e populado em `appnutriplano` (veja [Banco de dados no Firebase](#banco-de-dados-no-firebase-firestore)), mas a API Express ainda usa o SQLite e o Firebase Auth ainda não foi inicializado. Próximos passos: ativar o Auth com os UIDs de `users/`, apontar as rotas para o Firestore e publicar o app no Firebase Hosting, se desejado.
+- **Firebase**: o Cloud Firestore já está criado e populado em `appnutriplano` (veja [Banco de dados no Firebase](#banco-de-dados-no-firebase-firestore)). A API Express continua usando o SQLite como fonte da verdade e o Firebase Auth ainda não foi inicializado. Contas de equipe (superadmin e nutricionistas) criadas/editadas/excluídas pela API são sincronizadas em tempo real com `users/{uid}` no Firestore; pacientes, cardápios, compras e mensagens ainda dependem de `npm run firebase:seed` para atualizar a cópia. Próximos passos: estender a sincronização em tempo real às demais coleções, ativar o Auth com os UIDs de `users/` e publicar o app no Firebase Hosting, se desejado.
 - **Convites/recuperação de senha**: o cadastro de pacientes é feito pela nutricionista; ainda não há fluxo de “esqueci minha senha”.

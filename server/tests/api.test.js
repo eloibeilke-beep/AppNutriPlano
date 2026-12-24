@@ -3,6 +3,8 @@ import request from 'supertest';
 
 // Usa um banco em memória, isolado do banco de demonstração em server/data.
 process.env.DB_PATH = ':memory:';
+// Nos testes de API o Firestore não deve ser chamado de verdade.
+process.env.FIREBASE_SYNC_DISABLED = '1';
 
 let app;
 let seedIfEmpty;

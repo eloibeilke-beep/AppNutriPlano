@@ -8,7 +8,8 @@
 # Como usar:
 # 1. Suba o repositório para o GitHub.
 # 2. No Render: New > Blueprint > selecione o repositório.
-# 3. Informe CLIENT_ORIGINS (ex.: https://seu-app.vercel.app) e SUPERADMIN_PASSWORD.
+# 3. Informe CLIENT_ORIGINS (ex.: https://seu-app.vercel.app), SUPERADMIN_PASSWORD
+#    e FIREBASE_SERVICE_ACCOUNT_JSON para sincronizar a equipe com o Firestore.
 # 4. Copie a URL pública do serviço (https://nutriplano-api.onrender.com) e
 #    configure VITE_API_URL no projeto do Vercel.
 #
@@ -36,6 +37,13 @@ services:
       - key: SUPERADMIN_PASSWORD
         sync: false
       - key: CLIENT_ORIGINS
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        value: appnutriplano
+      # JSON da conta de serviço do Firebase (texto ou base64) com acesso ao
+      # Cloud Datastore/Firestore. Sem ele, criar/editar/excluir nutricionistas
+      # funciona no SQLite, mas não é refletido no Firestore.
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false
     disk:
       name: nutriplano-data

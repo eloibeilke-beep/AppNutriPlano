@@ -26,6 +26,18 @@ import {
   Spinner,
 } from '../../components/ui';
 
+interface FirestoreSyncStatus {
+  synced: boolean;
+  skipped?: boolean;
+  uid?: string;
+  error?: string;
+}
+
+function firestoreFailureMessage(sync?: FirestoreSyncStatus): string | null {
+  if (!sync || sync.synced || sync.skipped) return null;
+  return sync.error || 'erro desconhecido';
+}
+
 function generatePassword(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
   const values = new Uint32Array(10);
@@ -162,11 +174,19 @@ function CreateStaffModal({
 
     setSaving(true);
     try {
-      const result = await api<{ staff: StaffMember }>('/api/staff', {
+      const result = await api<{ staff: StaffMember; firestore?: FirestoreSyncStatus }>('/api/staff', {
         method: 'POST',
         body: { name: name.trim(), email: email.trim(), password },
       });
-      toast(`Conta de ${result.staff.name} criada. Ela já pode entrar no painel.`);
+      const syncError = firestoreFailureMessage(result.firestore);
+      if (syncError) {
+        toast(
+          `Conta de ${result.staff.name} criada, mas não foi sincronizada com o Firebase: ${syncError}`,
+          'error',
+        );
+      } else {
+        toast(`Conta de ${result.staff.name} criada. Ela já pode entrar no painel.`);
+      }
       onCreated(result.staff);
       onClose();
     } catch (err) {
@@ -425,8 +445,18 @@ export function TeamPage() {
     if (!removing || deleting) return;
     setDeleting(true);
     try {
-      await api(`/api/staff/${removing.id}`, { method: 'DELETE' });
-      toast(`Conta de ${removing.name} excluída.`);
+      const result = await api<{ ok: boolean; firestore?: FirestoreSyncStatus }>(`/api/staff/${removing.id}`, {
+        method: 'DELETE',
+      });
+      const syncError = firestoreFailureMessage(result.firestore);
+      if (syncError) {
+        toast(
+          `Conta de ${removing.name} excluída do banco local, mas não do Firebase: ${syncError}`,
+          'error',
+        );
+      } else {
+        toast(`Conta de ${removing.name} excluída.`);
+      }
       setRemoving(null);
       reload();
     } catch (err) {

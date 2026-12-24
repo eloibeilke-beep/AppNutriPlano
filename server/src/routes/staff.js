@@ -5,6 +5,7 @@ import { db, nowISO } from '../db.js';
 import { requireAuth, requireSuperadmin } from '../auth.js';
 import { AVATAR_COLORS, getUserById } from '../helpers.js';
 import { parseBody, parseId } from '../validate.js';
+import { deleteUserFromFirestore, resolveUserUid, syncUserToFirestore } from '../firestore.js';
 
 /**
  * Gestão de contas da equipe (nutricionistas e superadmins).
@@ -28,6 +29,31 @@ function getStaffRow(id) {
       .prepare(`${STAFF_SELECT} WHERE u.id = ? AND u.role IN ('admin', 'nutritionist')`)
       .get(id) ?? null
   );
+}
+
+// Lista mínima (id + e-mail) usada para manter os UIDs do Firestore iguais aos do seed.
+function usersForUid() {
+  return db.prepare('SELECT id, email FROM users ORDER BY id').all();
+}
+
+function rawUserById(id) {
+  return db.prepare('SELECT * FROM users WHERE id = ?').get(id) ?? null;
+}
+
+function logFirestoreFailure(action, email, status) {
+  if (!status.synced && !status.skipped) {
+    console.warn(`[firestore] falha ao ${action} ${email}: ${status.error}`);
+  }
+}
+
+async function syncStaffUser(id) {
+  const userRow = rawUserById(id);
+  if (!userRow) {
+    return { synced: false, error: 'Conta não encontrada no banco local.' };
+  }
+  const status = await syncUserToFirestore(userRow, usersForUid());
+  logFirestoreFailure('sincronizar', userRow.email, status);
+  return status;
 }
 
 const emailSchema = z
@@ -73,7 +99,7 @@ router.get('/', (_req, res) => {
 });
 
 // Cria uma conta de nutricionista (ou de superadmin, se role = 'admin')
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const data = parseBody(createStaffSchema, req, res);
   if (!data) return;
 
@@ -97,11 +123,13 @@ router.post('/', (req, res) => {
     )
     .run(data.name, data.email, passwordHash, role, color, now);
 
-  res.status(201).json({ staff: getStaffRow(Number(result.lastInsertRowid)) });
+  const staff = getStaffRow(Number(result.lastInsertRowid));
+  const firestore = await syncStaffUser(staff.id);
+  res.status(201).json({ staff, firestore });
 });
 
 // Atualiza nome e e-mail de uma conta da equipe
-router.put('/:id', (req, res) => {
+router.put('/:id', async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Conta inválida.' });
   const target = getUserById(id);
@@ -120,8 +148,23 @@ router.put('/:id', (req, res) => {
     .get(data.email, id);
   if (emailOwner) return res.status(409).json({ error: 'Já existe uma conta com este e-mail.' });
 
+  // Trocar o e-mail pode mudar o UID no Firestore; guarda o UID antigo para limpar depois.
+  const previousUid = resolveUserUid(rawUserById(id), usersForUid());
+
   db.prepare('UPDATE users SET name = ?, email = ? WHERE id = ?').run(data.name, data.email, id);
-  res.json({ staff: getStaffRow(id) });
+  let firestore = await syncStaffUser(id);
+  if (firestore.synced && firestore.uid && firestore.uid !== previousUid) {
+    const cleanup = await deleteUserFromFirestore(previousUid);
+    logFirestoreFailure('remover UID antigo', target.email, cleanup);
+    if (!cleanup.synced && !cleanup.skipped) {
+      firestore = {
+        ...firestore,
+        synced: false,
+        error: `Novo documento sincronizado, mas o UID antigo (${previousUid}) não foi removido: ${cleanup.error}`,
+      };
+    }
+  }
+  res.json({ staff: getStaffRow(id), firestore });
 });
 
 // Redefine a senha de acesso de uma conta da equipe
@@ -147,7 +190,7 @@ router.post('/:id/password', (req, res) => {
 });
 
 // Exclui uma conta de nutricionista sem pacientes nem cardápios vinculados
-router.delete('/:id', (req, res) => {
+router.delete('/:id', async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Conta inválida.' });
   const target = getUserById(id);
@@ -175,8 +218,14 @@ router.delete('/:id', (req, res) => {
     });
   }
 
+  // O UID é calculado antes da exclusão para manter o mesmo documento do Firestore.
+  const userRow = rawUserById(id);
+  const uid = resolveUserUid(userRow, usersForUid());
+
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
-  res.json({ ok: true, id });
+  const firestore = await deleteUserFromFirestore(uid);
+  logFirestoreFailure('excluir', target.email, firestore);
+  res.json({ ok: true, id, firestore });
 });
 
 export default router;
