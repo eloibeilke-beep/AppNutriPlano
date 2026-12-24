@@ -13,6 +13,7 @@
     "start": "npm run start -w server",
     "seed": "npm run seed -w server",
     "firebase:seed": "node scripts/firebase-seed.mjs",
+    "firebase:password": "node scripts/firebase-password.mjs",
     "superadmin": "node server/src/superadmin-cli.js",
     "firebase:auth-import": "node scripts/firebase-auth-import.mjs",
     "firebase:deploy": "firebase deploy --only firestore:rules,firestore:indexes --project appnutriplano",

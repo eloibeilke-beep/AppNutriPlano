@@ -64,7 +64,7 @@ Períodos: **Matutino** (café da manhã, lanche da manhã), **Meio-dia** (almo�
 - **Backend** — Node.js 22+, Express 5, SQLite (`better-sqlite3`), autenticação JWT, validação com Zod, `helmet`, CORS e rate limit no login. Serve o build do front-end em produção.
 - **Front-end** — React 19, Vite 8, TypeScript, Tailwind CSS v4, React Router 7, `lucide-react`. Fontes locais (Fraunces + Plus Jakarta Sans), sem dependências de CDN.
 - **App** — o mesmo SPA empacotado com **Capacitor 8** (`web/android` e `web/ios`) e instalável como **PWA** (manifest + service worker).
-- **Testes** — Vitest + Supertest (39 testes de cálculo, API e sincronização Firestore).
+- **Testes** — Vitest + Supertest (47 testes de cálculo, API, sincronização Firestore e criptografia de senhas).
 
 ```
 .
@@ -153,11 +153,12 @@ O servidor Express entrega o build do front-end, o manifest, o service worker e 
 
 - `SUPERADMIN_PASSWORD`: senha forte do superadmin (`admin@nutriplano.app`);
 - `CLIENT_ORIGINS`: a URL pública do front-end no Vercel (ex.: `https://nutriplano.vercel.app`), que você pode preencher depois em **Environment**;
-- `FIREBASE_SERVICE_ACCOUNT_JSON`: JSON da conta de serviço do Firebase (pode ser em texto ou base64) com permissão no Cloud Firestore, para que contas de nutricionista criadas/editadas/excluídas em **Equipe** sejam sincronizadas em tempo real com `users/{uid}` no Firestore. Sem essa variável, a gestão de equipe continua funcionando no SQLite, mas o Firestore não é atualizado (a resposta da API traz `firestore.synced: false` e o painel mostra um aviso).
+- `FIREBASE_SERVICE_ACCOUNT_JSON`: JSON da conta de serviço do Firebase (pode ser em texto ou base64) com permissão no Cloud Firestore, para que contas de nutricionista criadas/editadas/excluídas em **Equipe** sejam sincronizadas em tempo real com `users/{uid}` no Firestore. Sem essa variável, a gestão de equipe continua funcionando no SQLite, mas o Firestore não é atualizado (a resposta da API traz `firestore.synced: false` e o painel mostra um aviso);
+- `PASSWORD_ENCRYPTION_KEY`: chave que criptografa a senha das contas de equipe no campo `passwordEncrypted` do Firestore (use a mesma do `.env` local para descriptografar depois com `npm run firebase:password`; sem ela a conta sincroniza, mas a senha não é gravada e o painel avisa).
 
 O `JWT_SECRET` é gerado automaticamente. O plano **Starter** (pago) é necessário porque discos persistentes não existem no plano gratuito. Ao final, copie a URL pública do serviço, ex.: `https://nutriplano-api.onrender.com`, e confirme `GET https://nutriplano-api.onrender.com/api/health`.
 
-**Manual:** crie um Web Service apontando para o repositório, com Build Command `npm install`, Start Command `npm start` e as variáveis `NODE_VERSION=22`, `JWT_SECRET`, `DB_PATH=/var/data/nutriplano.db`, `SUPERADMIN_NAME`, `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD`, `CLIENT_ORIGINS`, `FIREBASE_PROJECT_ID=appnutriplano` e `FIREBASE_SERVICE_ACCOUNT_JSON`; adicione um Persistent Disk montado em `/var/data`. Mantenha **uma única instância** (o SQLite não compartilha o arquivo entre instâncias).
+**Manual:** crie um Web Service apontando para o repositório, com Build Command `npm install`, Start Command `npm start` e as variáveis `NODE_VERSION=22`, `JWT_SECRET`, `DB_PATH=/var/data/nutriplano.db`, `SUPERADMIN_NAME`, `SUPERADMIN_EMAIL`, `SUPERADMIN_PASSWORD`, `CLIENT_ORIGINS`, `FIREBASE_PROJECT_ID=appnutriplano`, `FIREBASE_SERVICE_ACCOUNT_JSON` e `PASSWORD_ENCRYPTION_KEY`; adicione um Persistent Disk montado em `/var/data`. Mantenha **uma única instância** (o SQLite não compartilha o arquivo entre instâncias).
 
 ### 2. Front-end no Vercel
 
@@ -254,7 +255,19 @@ O script `scripts/firebase-seed.mjs` lê `server/data/nutriplano.db`, recalcula 
 
 ### Sincronização das contas de equipe (tempo real)
 
-As rotas `POST /api/staff`, `PUT /api/staff/:id` e `DELETE /api/staff/:id` (tela **Equipe** do superadmin) sincronizam automaticamente o documento `users/{uid}` no Firestore usando o mesmo UID determinístico do seed (`buildUserIds` em `server/src/firebaseIds.js`). Ao trocar o e-mail de uma nutricionista, o documento antigo também é removido; ao excluir a conta, o documento correspondente é apagado do Firestore (404 conta como já removido).
+As rotas `POST /api/staff`, `PUT /api/staff/:id`, `POST /api/staff/:id/password` e `DELETE /api/staff/:id` (tela **Equipe** do superadmin) sincronizam automaticamente o documento `users/{uid}` no Firestore usando o mesmo UID determinístico do seed (`buildUserIds` em `server/src/firebaseIds.js`):
+
+- **Criar nutricionista** e **Redefinir senha** gravam a senha **criptografada** no campo `passwordEncrypted` (AES-256-GCM, formato `enc:v1:<iv>:<tag>:<ciphertext>`; nunca texto puro). A chave vem de `PASSWORD_ENCRYPTION_KEY` (64 caracteres hexadecimais, base64 de 32 bytes ou frase derivada com SHA-256), definida no `.env` da raiz (ignorado pelo git; veja `.env.example`). Use a **mesma chave** no Render e localmente para conseguir descriptografar com `npm run firebase:password`.
+- **Editar nome/e-mail** usa `updateMask` só nos campos de perfil, preservando a senha criptografada; se o e-mail mudar o UID, o `passwordEncrypted` é levado para o documento novo e o antigo é removido.
+- **Excluir** apaga o documento correspondente do Firestore (404 conta como já removido).
+- Sem `PASSWORD_ENCRYPTION_KEY`, o perfil é sincronizado, mas a senha não é gravada (a senha antiga do documento não é apagada) e a resposta traz `passwordSynced: false` + `passwordError`.
+- Para ver a senha de uma conta gravada no Firestore:
+  ```bash
+  npm run firebase:password -- u_danielscherendacruz
+  npm run firebase:password -- danielscherendacruz@gmail.com
+  npm run firebase:password -- --ciphertext "enc:v1:..."
+  ```
+  O comando precisa da mesma `PASSWORD_ENCRYPTION_KEY` usada ao gravar e de credencial do Firebase (conta de serviço, `FIREBASE_ACCESS_TOKEN` ou `gcloud auth login`).
 
 Autenticação da sincronização (`server/src/firebaseAuth.js`), em ordem:
 

@@ -45,6 +45,12 @@ services:
       # funciona no SQLite, mas não é refletido no Firestore.
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false
+      # Chave (64 hex ou frase secreta) que criptografa (AES-256-GCM) a senha
+      # gravada em users/{uid}.passwordEncrypted no Firestore. Use a mesma do
+      # .env local (ou de onde for rodar "npm run firebase:password") para
+      # conseguir descriptografar. Sem ela, a conta sincroniza sem a senha.
+      - key: PASSWORD_ENCRYPTION_KEY
+        sync: false
     disk:
       name: nutriplano-data
       mountPath: /var/data

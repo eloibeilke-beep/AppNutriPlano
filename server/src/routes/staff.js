@@ -5,7 +5,12 @@ import { db, nowISO } from '../db.js';
 import { requireAuth, requireSuperadmin } from '../auth.js';
 import { AVATAR_COLORS, getUserById } from '../helpers.js';
 import { parseBody, parseId } from '../validate.js';
-import { deleteUserFromFirestore, resolveUserUid, syncUserToFirestore } from '../firestore.js';
+import {
+  deleteUserFromFirestore,
+  fetchUserPasswordEncrypted,
+  resolveUserUid,
+  syncUserToFirestore,
+} from '../firestore.js';
 
 /**
  * Gestão de contas da equipe (nutricionistas e superadmins).
@@ -44,14 +49,17 @@ function logFirestoreFailure(action, email, status) {
   if (!status.synced && !status.skipped) {
     console.warn(`[firestore] falha ao ${action} ${email}: ${status.error}`);
   }
+  if (status.passwordError) {
+    console.warn(`[firestore] senha não sincronizada para ${email}: ${status.passwordError}`);
+  }
 }
 
-async function syncStaffUser(id) {
+async function syncStaffUser(id, options = {}) {
   const userRow = rawUserById(id);
   if (!userRow) {
     return { synced: false, error: 'Conta não encontrada no banco local.' };
   }
-  const status = await syncUserToFirestore(userRow, usersForUid());
+  const status = await syncUserToFirestore(userRow, usersForUid(), options);
   logFirestoreFailure('sincronizar', userRow.email, status);
   return status;
 }
@@ -124,7 +132,7 @@ router.post('/', async (req, res) => {
     .run(data.name, data.email, passwordHash, role, color, now);
 
   const staff = getStaffRow(Number(result.lastInsertRowid));
-  const firestore = await syncStaffUser(staff.id);
+  const firestore = await syncStaffUser(staff.id, { password: data.password });
   res.status(201).json({ staff, firestore });
 });
 
@@ -152,23 +160,51 @@ router.put('/:id', async (req, res) => {
   const previousUid = resolveUserUid(rawUserById(id), usersForUid());
 
   db.prepare('UPDATE users SET name = ?, email = ? WHERE id = ?').run(data.name, data.email, id);
-  let firestore = await syncStaffUser(id);
-  if (firestore.synced && firestore.uid && firestore.uid !== previousUid) {
-    const cleanup = await deleteUserFromFirestore(previousUid);
-    logFirestoreFailure('remover UID antigo', target.email, cleanup);
-    if (!cleanup.synced && !cleanup.skipped) {
+
+  const newUser = rawUserById(id);
+  const newUid = resolveUserUid(newUser, usersForUid());
+  let firestore;
+
+  if (newUid === previousUid) {
+    // updateMask nos campos de perfil preserva o passwordEncrypted já gravado.
+    firestore = await syncStaffUser(id, { partial: true });
+  } else {
+    // Leva o passwordEncrypted do UID antigo para o novo documento antes de removê-lo.
+    const oldSecret = await fetchUserPasswordEncrypted(previousUid);
+    if (oldSecret.error) {
+      const profile = await syncStaffUser(id, { partial: true });
       firestore = {
-        ...firestore,
+        ...profile,
         synced: false,
-        error: `Novo documento sincronizado, mas o UID antigo (${previousUid}) não foi removido: ${cleanup.error}`,
+        error:
+          `Novo UID sincronizado, mas não foi possível ler a senha criptografada do UID antigo (${previousUid}): ` +
+          oldSecret.error,
       };
+    } else {
+      firestore = await syncStaffUser(
+        id,
+        oldSecret.passwordEncrypted
+          ? { passwordEncrypted: oldSecret.passwordEncrypted }
+          : { partial: true },
+      );
+      if (firestore.synced) {
+        const cleanup = await deleteUserFromFirestore(previousUid);
+        logFirestoreFailure('remover UID antigo', target.email, cleanup);
+        if (!cleanup.synced && !cleanup.skipped) {
+          firestore = {
+            ...firestore,
+            synced: false,
+            error: `Novo documento sincronizado, mas o UID antigo (${previousUid}) não foi removido: ${cleanup.error}`,
+          };
+        }
+      }
     }
   }
   res.json({ staff: getStaffRow(id), firestore });
 });
 
 // Redefine a senha de acesso de uma conta da equipe
-router.post('/:id/password', (req, res) => {
+router.post('/:id/password', async (req, res) => {
   const id = parseId(req.params.id);
   if (!id) return res.status(400).json({ error: 'Conta inválida.' });
   const target = getUserById(id);
@@ -186,7 +222,10 @@ router.post('/:id/password', (req, res) => {
     bcrypt.hashSync(data.password, 10),
     id,
   );
-  res.json({ ok: true });
+
+  // Atualiza o perfil e grava a nova senha criptografada no Firestore.
+  const firestore = await syncStaffUser(id, { password: data.password });
+  res.json({ ok: true, firestore });
 });
 
 // Exclui uma conta de nutricionista sem pacientes nem cardápios vinculados

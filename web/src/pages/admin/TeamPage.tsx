@@ -31,11 +31,18 @@ interface FirestoreSyncStatus {
   skipped?: boolean;
   uid?: string;
   error?: string;
+  passwordSynced?: boolean;
+  passwordError?: string;
 }
 
 function firestoreFailureMessage(sync?: FirestoreSyncStatus): string | null {
-  if (!sync || sync.synced || sync.skipped) return null;
-  return sync.error || 'erro desconhecido';
+  if (!sync) return null;
+  const problems: string[] = [];
+  if (!sync.synced && !sync.skipped) problems.push(sync.error || 'erro desconhecido');
+  if (sync.passwordSynced === false) {
+    problems.push(`senha: ${sync.passwordError || 'não foi possível gravar no Firebase'}`);
+  }
+  return problems.length > 0 ? problems.join(' | ') : null;
 }
 
 function generatePassword(): string {
@@ -181,7 +188,7 @@ function CreateStaffModal({
       const syncError = firestoreFailureMessage(result.firestore);
       if (syncError) {
         toast(
-          `Conta de ${result.staff.name} criada, mas não foi sincronizada com o Firebase: ${syncError}`,
+          `Conta de ${result.staff.name} criada, mas a sincronização com o Firebase falhou: ${syncError}`,
           'error',
         );
       } else {
@@ -295,8 +302,19 @@ function ResetPasswordModal({ member, onClose }: { member: StaffMember | null; o
     }
     setSaving(true);
     try {
-      await api(`/api/staff/${member.id}/password`, { method: 'POST', body: { password } });
-      toast(`Senha de ${member.name} redefinida.`);
+      const result = await api<{ ok: boolean; firestore?: FirestoreSyncStatus }>(
+        `/api/staff/${member.id}/password`,
+        { method: 'POST', body: { password } },
+      );
+      const syncError = firestoreFailureMessage(result.firestore);
+      if (syncError) {
+        toast(
+          `Senha de ${member.name} redefinida, mas a sincronização com o Firebase falhou: ${syncError}`,
+          'error',
+        );
+      } else {
+        toast(`Senha de ${member.name} redefinida.`);
+      }
       onClose();
     } catch (err) {
       setError((err as Error).message || 'Não foi possível redefinir a senha.');

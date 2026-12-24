@@ -1,5 +1,6 @@
 import { buildUserIds } from './firebaseIds.js';
 import { getFirestoreAccessToken } from './firebaseAuth.js';
+import { encryptPassword } from './passwordCrypto.js';
 
 /**
  * Sincronização em tempo real de documentos `users/{uid}` com o Cloud Firestore.
@@ -7,10 +8,25 @@ import { getFirestoreAccessToken } from './firebaseAuth.js';
  * O banco principal da API continua sendo o SQLite; o Firestore recebe uma cópia
  * dos perfis criados/editados/excluídos pela gestão de equipe. Falhas no Firebase
  * nunca impedem a operação local: são devolvidas no status `firestore` da resposta.
+ *
+ * Quando a rota informa a senha (criação/redefinição), ela é gravada no campo
+ * `passwordEncrypted` usando AES-256-GCM (veja passwordCrypto.js). Nunca é gravada
+ * em texto puro no Firestore.
  */
 
 const DEFAULT_PROJECT_ID = 'appnutriplano';
 const REQUEST_TIMEOUT_MS = 8000;
+
+// Campos de perfil de users/{uid}; a senha criptografada é opcional e fica fora desta lista.
+const PROFILE_FIELD_PATHS = [
+  'legacyId',
+  'name',
+  'email',
+  'role',
+  'avatarColor',
+  'clientId',
+  'createdAt',
+];
 
 export function firestoreProjectId() {
   return (process.env.FIREBASE_PROJECT_ID || DEFAULT_PROJECT_ID).trim() || DEFAULT_PROJECT_ID;
@@ -65,9 +81,21 @@ export function resolveUserUid(userRow, allUsers = [userRow]) {
   return buildUserIds([userRow]).get(userRow.id);
 }
 
-async function firestoreFetch(method, path, body) {
+async function firestoreFetch(method, path, { body, query } = {}) {
   const projectId = firestoreProjectId();
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${path}`;
+  let url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${path}`;
+  if (query) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (Array.isArray(value)) {
+        for (const item of value) params.append(key, item);
+      } else if (value !== undefined && value !== null) {
+        params.append(key, value);
+      }
+    }
+    const search = params.toString();
+    if (search) url += `?${search}`;
+  }
 
   const attempt = async (forceRefresh) => {
     const token = await getFirestoreAccessToken({ forceRefresh });
@@ -101,9 +129,17 @@ async function responseError(response) {
 
 /**
  * Cria ou atualiza `users/{uid}` no Firestore.
- * @returns {Promise<{synced: boolean, uid?: string, skipped?: boolean, reason?: string, error?: string}>}
+ *
+ * Opções:
+ *  - `password`: senha em texto que será criptografada e gravada em `passwordEncrypted`.
+ *  - `passwordEncrypted`: payload já criptografado (usado ao trocar o UID/e-mail).
+ *  - `partial`: atualiza apenas os campos de perfil via updateMask, preservando
+ *     um `passwordEncrypted` já existente no documento.
+ *
+ * @returns {Promise<{synced: boolean, uid?: string, skipped?: boolean, reason?: string,
+ *   error?: string, passwordSynced?: boolean, passwordError?: string}>}
  */
-export async function syncUserToFirestore(userRow, allUsers = [userRow]) {
+export async function syncUserToFirestore(userRow, allUsers = [userRow], options = {}) {
   const uid = resolveUserUid(userRow, allUsers);
   if (isFirestoreSyncDisabled()) {
     return {
@@ -114,13 +150,78 @@ export async function syncUserToFirestore(userRow, allUsers = [userRow]) {
     };
   }
 
+  const wantsPassword = typeof options.password === 'string' && options.password.length > 0;
+  let passwordEncrypted =
+    typeof options.passwordEncrypted === 'string' && options.passwordEncrypted.trim()
+      ? options.passwordEncrypted.trim()
+      : null;
+  let passwordError = null;
+  let passwordSynced;
+
+  if (wantsPassword) {
+    try {
+      passwordEncrypted = encryptPassword(options.password);
+      passwordSynced = true;
+    } catch (error) {
+      passwordError = error?.message || String(error);
+      passwordSynced = false;
+      passwordEncrypted = null;
+    }
+  }
+
+  const doc = buildUserDoc(uid, userRow);
+  let partial = Boolean(options.partial);
+
+  if (passwordEncrypted) {
+    doc.passwordEncrypted = passwordEncrypted;
+    // Ao levar a senha para um novo UID, grava o documento completo.
+    if (options.passwordEncrypted) partial = false;
+  } else {
+    // Sem senha criptografada (PUT de perfil ou falha ao criptografar): usa
+    // updateMask para não apagar um passwordEncrypted já existente no Firestore.
+    partial = true;
+  }
+
   try {
-    const fields = encodeFields(buildUserDoc(uid, userRow));
-    const response = await firestoreFetch('PATCH', `users/${encodeURIComponent(uid)}`, { fields });
+    const fieldPaths = partial ? [...PROFILE_FIELD_PATHS, ...(passwordEncrypted ? ['passwordEncrypted'] : [])] : undefined;
+    const response = await firestoreFetch('PATCH', `users/${encodeURIComponent(uid)}`, {
+      body: { fields: encodeFields(doc) },
+      query: fieldPaths ? { 'updateMask.fieldPaths': fieldPaths } : undefined,
+    });
     if (!response.ok) throw new Error(await responseError(response));
-    return { synced: true, uid };
+
+    const status = { synced: true, uid };
+    if (wantsPassword) {
+      status.passwordSynced = passwordSynced;
+      if (passwordError) status.passwordError = passwordError;
+    }
+    return status;
   } catch (error) {
-    return { synced: false, uid, error: error?.message || String(error) };
+    const status = { synced: false, uid, error: error?.message || String(error) };
+    if (wantsPassword) {
+      status.passwordSynced = false;
+      if (passwordError) status.passwordError = passwordError;
+    }
+    return status;
+  }
+}
+
+/**
+ * Lê o `passwordEncrypted` atual de `users/{uid}` (para preservá-lo ao trocar o e-mail/UID).
+ * `missing: true` indica documento inexistente (404), que não é erro.
+ */
+export async function fetchUserPasswordEncrypted(uid) {
+  if (isFirestoreSyncDisabled()) {
+    return { passwordEncrypted: null, skipped: true };
+  }
+  try {
+    const response = await firestoreFetch('GET', `users/${encodeURIComponent(uid)}`);
+    if (response.status === 404) return { passwordEncrypted: null, missing: true };
+    if (!response.ok) throw new Error(await responseError(response));
+    const doc = await response.json().catch(() => null);
+    return { passwordEncrypted: doc?.fields?.passwordEncrypted?.stringValue ?? null };
+  } catch (error) {
+    return { passwordEncrypted: null, error: error?.message || String(error) };
   }
 }
 

@@ -2,9 +2,16 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { clearFirestoreTokenCache } from '../src/firebaseAuth.js';
 import { buildUserIds } from '../src/firebaseIds.js';
-import { deleteUserFromFirestore, resolveUserUid, syncUserToFirestore } from '../src/firestore.js';
+import {
+  deleteUserFromFirestore,
+  fetchUserPasswordEncrypted,
+  resolveUserUid,
+  syncUserToFirestore,
+} from '../src/firestore.js';
+import { decryptPassword } from '../src/passwordCrypto.js';
 
 const originalFetch = globalThis.fetch;
+const TEST_KEY = '11'.repeat(32);
 
 function mockFetch(handler) {
   const calls = [];
@@ -19,6 +26,7 @@ beforeEach(() => {
   process.env.FIREBASE_SYNC_DISABLED = '0';
   process.env.FIREBASE_ACCESS_TOKEN = 'token-de-teste';
   process.env.FIREBASE_PROJECT_ID = 'appnutriplano';
+  process.env.PASSWORD_ENCRYPTION_KEY = TEST_KEY;
   clearFirestoreTokenCache();
 });
 
@@ -27,6 +35,7 @@ afterEach(() => {
   delete process.env.FIREBASE_SYNC_DISABLED;
   delete process.env.FIREBASE_ACCESS_TOKEN;
   delete process.env.FIREBASE_PROJECT_ID;
+  delete process.env.PASSWORD_ENCRYPTION_KEY;
 });
 
 describe('Firestore — IDs e sincronização de contas', () => {
@@ -49,7 +58,7 @@ describe('Firestore — IDs e sincronização de contas', () => {
     );
   });
 
-  it('cria/atualiza users/{uid} com os mesmos campos do seed', async () => {
+  it('atualiza só os campos de perfil com updateMask quando não recebe senha', async () => {
     const calls = mockFetch(() => new Response('{}', { status: 200 }));
     const row = {
       id: 11,
@@ -65,9 +74,20 @@ describe('Firestore — IDs e sincronização de contas', () => {
 
     expect(calls).toHaveLength(1);
     const { url, init } = calls[0];
-    expect(url).toBe(
+    const parsed = new URL(url);
+    expect(parsed.origin + parsed.pathname).toBe(
       'https://firestore.googleapis.com/v1/projects/appnutriplano/databases/(default)/documents/users/u_danielscherendacruz',
     );
+    // updateMask de perfil preserva um passwordEncrypted já existente no documento.
+    expect(parsed.searchParams.getAll('updateMask.fieldPaths')).toEqual([
+      'legacyId',
+      'name',
+      'email',
+      'role',
+      'avatarColor',
+      'clientId',
+      'createdAt',
+    ]);
     expect(init.method).toBe('PATCH');
     expect(init.headers.Authorization).toBe('Bearer token-de-teste');
 
@@ -80,6 +100,74 @@ describe('Firestore — IDs e sincronização de contas', () => {
       avatarColor: { stringValue: 'sky' },
       clientId: { nullValue: null },
       createdAt: { stringValue: '2026-12-24T00:00:00.000Z' },
+    });
+    expect(body.fields.passwordEncrypted).toBeUndefined();
+  });
+
+  it('grava a senha criptografada (AES-256-GCM) no documento ao criar/redefinir', async () => {
+    const calls = mockFetch(() => new Response('{}', { status: 200 }));
+    const row = {
+      id: 11,
+      name: 'Daniel Scheren da Cruz',
+      email: 'danielscherendacruz@gmail.com',
+      role: 'nutritionist',
+      avatar_color: 'rose',
+      created_at: '2026-12-24T02:06:37.291Z',
+    };
+
+    const status = await syncUserToFirestore(row, [row], { password: 'yJMCQr6LT7' });
+    expect(status).toEqual({ synced: true, uid: 'u_danielscherendacruz', passwordSynced: true });
+
+    const { url, init } = calls[0];
+    expect(new URL(url).search).toBe('');
+    const body = JSON.parse(init.body);
+    const encrypted = body.fields.passwordEncrypted?.stringValue;
+    expect(encrypted).toMatch(/^enc:v1:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/);
+    expect(encrypted).not.toContain('yJMCQr6LT7');
+    expect(init.body).not.toContain('yJMCQr6LT7');
+    expect(decryptPassword(encrypted)).toBe('yJMCQr6LT7');
+    expect(body.fields.email).toEqual({ stringValue: 'danielscherendacruz@gmail.com' });
+  });
+
+  it('sem PASSWORD_ENCRYPTION_KEY ainda salva o perfil, sem apagar a senha antiga e avisando o erro', async () => {
+    delete process.env.PASSWORD_ENCRYPTION_KEY;
+    const calls = mockFetch(() => new Response('{}', { status: 200 }));
+    const row = {
+      id: 11,
+      name: 'Daniel',
+      email: 'danielscherendacruz@gmail.com',
+      role: 'nutritionist',
+      avatar_color: 'rose',
+      created_at: '2026-12-24T02:06:37.291Z',
+    };
+
+    const status = await syncUserToFirestore(row, [row], { password: 'yJMCQr6LT7' });
+    expect(status.synced).toBe(true);
+    expect(status.passwordSynced).toBe(false);
+    expect(status.passwordError).toContain('PASSWORD_ENCRYPTION_KEY');
+
+    const parsed = new URL(calls[0].url);
+    expect(parsed.searchParams.getAll('updateMask.fieldPaths')).not.toContain('passwordEncrypted');
+    const body = JSON.parse(calls[0].init.body);
+    expect(body.fields.passwordEncrypted).toBeUndefined();
+  });
+
+  it('lê o passwordEncrypted do documento antigo (troca de e-mail/UID)', async () => {
+    const encrypted = 'enc:v1:fake:fake:fake';
+    mockFetch((url, init) => {
+      if (init.method === 'GET' && url.endsWith('/users/u_antigo')) {
+        return new Response(
+          JSON.stringify({ fields: { passwordEncrypted: { stringValue: encrypted } } }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    await expect(fetchUserPasswordEncrypted('u_antigo')).resolves.toEqual({ passwordEncrypted: encrypted });
+    await expect(fetchUserPasswordEncrypted('u_inexistente')).resolves.toEqual({
+      passwordEncrypted: null,
+      missing: true,
     });
   });
 
