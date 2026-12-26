@@ -3,10 +3,14 @@ import { getFirestoreAccessToken } from './firebaseAuth.js';
 /**
  * Camada de acesso a documentos usada por toda a API.
  *
- * Em produção e no desenvolvimento local, os dados vivem no Cloud Firestore
- * (API REST, autenticada com conta de serviço ou gcloud). Nos testes e quando
- * `FIREBASE_SYNC_DISABLED=1` / `DATA_BACKEND=memory` / `DB_PATH=:memory:`,
- * usamos um armazenamento em memória com exatamente a mesma interface.
+ * Backends disponíveis (escolhidos por variáveis de ambiente):
+ *  1. SQLite  — DATA_BACKEND=sqlite  ou  DB_PATH=<caminho>  (padrão quando
+ *               FIREBASE_SYNC_DISABLED não está ativo e não há credenciais Firebase)
+ *  2. Memória — DATA_BACKEND=memory  ou  DB_PATH=:memory:
+ *  3. Firestore — padrão quando há credenciais Firebase configuradas
+ *
+ * Quando FIREBASE_SYNC_DISABLED=1 (ou variantes), o backend escolhido é SQLite
+ * (ou memória se DB_PATH=:memory:), nunca o Firestore.
  *
  * Documentos são objetos JavaScript simples (camelCase). Cada documento de
  * coleção numérica carrega o campo `id` com o ID numérico exposto pela API.
@@ -15,6 +19,201 @@ import { getFirestoreAccessToken } from './firebaseAuth.js';
 const REQUEST_TIMEOUT_MS = 15000;
 const QUERY_LIMIT = 10000;
 const COMMIT_CHUNK_SIZE = 400;
+
+// ---------------------------------------------------------------------------
+// Detecção de backend
+// ---------------------------------------------------------------------------
+
+function detectBackend() {
+  const explicit = String(process.env.DATA_BACKEND || '').trim().toLowerCase();
+  if (explicit === 'memory') return 'memory';
+  if (explicit === 'sqlite') return 'sqlite';
+  if (explicit === 'firestore') return 'firestore';
+
+  if (process.env.DB_PATH === ':memory:') return 'memory';
+
+  const disabled = String(process.env.FIREBASE_SYNC_DISABLED || '').trim().toLowerCase();
+  const firestoreDisabled =
+    disabled === '1' || disabled === 'true' || disabled === 'yes' || disabled === 'on';
+
+  if (firestoreDisabled) {
+    // Se DB_PATH está definido (e não é :memory:), usa SQLite. Senão SQLite padrão.
+    return 'sqlite';
+  }
+
+  // Se há credenciais Firebase, usa Firestore; caso contrário, SQLite como fallback seguro.
+  const hasFirebase =
+    process.env.FIREBASE_ACCESS_TOKEN ||
+    process.env.GOOGLE_OAUTH_ACCESS_TOKEN ||
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
+    process.env.FIREBASE_SERVICE_ACCOUNT ||
+    process.env.GOOGLE_SERVICE_ACCOUNT_JSON ||
+    process.env.GOOGLE_APPLICATION_CREDENTIALS;
+
+  return hasFirebase ? 'firestore' : 'sqlite';
+}
+
+const BACKEND = detectBackend();
+
+export function isMemoryBackend() {
+  return BACKEND === 'memory';
+}
+
+export function isSQLiteBackend() {
+  return BACKEND === 'sqlite';
+}
+
+// ---------------------------------------------------------------------------
+// Backend SQLite
+// ---------------------------------------------------------------------------
+
+let _sqliteDb = null;
+
+function getSQLiteDb() {
+  if (_sqliteDb) return _sqliteDb;
+  // Importação dinâmica síncrona via require-style usando createRequire,
+  // mas better-sqlite3 é síncrono — importamos o db.js diretamente.
+  // Como store.js é ESM, usamos um import() dinâmico resolvido na inicialização.
+  // Para evitar await no topo, inicializamos via um getter que é chamado
+  // somente após o módulo db.js já ter sido carregado (o index.js importa
+  // store.js indiretamente via repo.js, sempre após db.js via seed/superadmin).
+  throw new Error('[store] SQLite não inicializado. Chame initSQLiteBackend() primeiro.');
+}
+
+export function initSQLiteBackend(db) {
+  if (_sqliteDb) return;
+  _sqliteDb = db;
+
+  // Cria a tabela genérica de documentos se ainda não existir.
+  _sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS kv_store (
+      collection TEXT NOT NULL,
+      doc_id     TEXT NOT NULL,
+      data       TEXT NOT NULL,
+      PRIMARY KEY (collection, doc_id)
+    );
+    CREATE TABLE IF NOT EXISTS kv_counters (
+      collection TEXT PRIMARY KEY,
+      value      INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+}
+
+function sqliteGetDoc(collection, id) {
+  const db = _sqliteDb;
+  if (!db) throw new Error('[store] SQLite não inicializado.');
+  const docId = String(id);
+  const row = db.prepare('SELECT data FROM kv_store WHERE collection = ? AND doc_id = ?').get(collection, docId);
+  if (!row) return null;
+  return JSON.parse(row.data);
+}
+
+function sqliteSetDoc(collection, id, data) {
+  const db = _sqliteDb;
+  const docId = String(id);
+  db.prepare(
+    'INSERT INTO kv_store (collection, doc_id, data) VALUES (?, ?, ?) ON CONFLICT(collection, doc_id) DO UPDATE SET data = excluded.data',
+  ).run(collection, docId, JSON.stringify(data));
+}
+
+function sqliteUpdateDoc(collection, id, patch) {
+  const db = _sqliteDb;
+  const docId = String(id);
+  const row = db.prepare('SELECT data FROM kv_store WHERE collection = ? AND doc_id = ?').get(collection, docId);
+  if (!row) return false;
+  const current = JSON.parse(row.data);
+  const next = { ...current };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) next[key] = value;
+  }
+  db.prepare('UPDATE kv_store SET data = ? WHERE collection = ? AND doc_id = ?').run(
+    JSON.stringify(next), collection, docId,
+  );
+  return true;
+}
+
+function sqliteDeleteDoc(collection, id) {
+  const db = _sqliteDb;
+  db.prepare('DELETE FROM kv_store WHERE collection = ? AND doc_id = ?').run(collection, String(id));
+}
+
+function sqliteQueryCollection(collection, where) {
+  const db = _sqliteDb;
+  const rows = db.prepare('SELECT doc_id, data FROM kv_store WHERE collection = ?').all(collection);
+  const results = [];
+  for (const row of rows) {
+    const doc = JSON.parse(row.data);
+    doc._docId = row.doc_id;
+    if (where && doc[where.field] !== where.value) continue;
+    results.push(doc);
+  }
+  return results;
+}
+
+function sqliteReserveIds(collection, count) {
+  const db = _sqliteDb;
+  const amount = Math.max(0, Math.trunc(Number(count) || 0));
+  if (amount === 0) return { first: 0, last: 0 };
+  db.prepare(
+    'INSERT INTO kv_counters (collection, value) VALUES (?, ?) ON CONFLICT(collection) DO UPDATE SET value = value + ?',
+  ).run(collection, amount, amount);
+  const { value: last } = db.prepare('SELECT value FROM kv_counters WHERE collection = ?').get(collection);
+  return { first: last - amount + 1, last };
+}
+
+function sqliteSetCounter(collection, value) {
+  const db = _sqliteDb;
+  const last = Math.max(0, Math.trunc(Number(value) || 0));
+  db.prepare(
+    'INSERT INTO kv_counters (collection, value) VALUES (?, ?) ON CONFLICT(collection) DO UPDATE SET value = ?',
+  ).run(collection, last, last);
+}
+
+function sqliteClearCollections(collections) {
+  const db = _sqliteDb;
+  const clear = db.transaction((names) => {
+    for (const name of names) {
+      db.prepare('DELETE FROM kv_store WHERE collection = ?').run(name);
+      db.prepare('DELETE FROM kv_counters WHERE collection = ?').run(name);
+    }
+  });
+  clear([...new Set(collections)]);
+}
+
+function sqliteCommitWrites(writes) {
+  const db = _sqliteDb;
+  const list = (writes || []).filter(Boolean);
+  if (list.length === 0) return;
+  const commit = db.transaction((items) => {
+    for (const write of items) {
+      const docId = String(write.id);
+      if (write.op === 'delete') {
+        db.prepare('DELETE FROM kv_store WHERE collection = ? AND doc_id = ?').run(write.collection, docId);
+      } else if (write.op === 'update') {
+        const row = db.prepare('SELECT data FROM kv_store WHERE collection = ? AND doc_id = ?').get(write.collection, docId);
+        if (!row) continue;
+        const current = JSON.parse(row.data);
+        const next = { ...current };
+        for (const [key, value] of Object.entries(write.data || {})) {
+          if (value !== undefined) next[key] = value;
+        }
+        db.prepare('UPDATE kv_store SET data = ? WHERE collection = ? AND doc_id = ?').run(
+          JSON.stringify(next), write.collection, docId,
+        );
+      } else {
+        // set
+        db.prepare(
+          'INSERT INTO kv_store (collection, doc_id, data) VALUES (?, ?, ?) ON CONFLICT(collection, doc_id) DO UPDATE SET data = excluded.data',
+        ).run(write.collection, docId, JSON.stringify(write.data));
+      }
+    }
+  });
+  commit(list);
+}
+
+// ---------------------------------------------------------------------------
+// Backend em memória
+// ---------------------------------------------------------------------------
 
 let memoryState = createMemoryState();
 
@@ -41,13 +240,6 @@ function clone(value) {
 /** Reseta o armazenamento em memória (usado pelo seed e pelos testes). */
 export function resetMemoryStore() {
   memoryState = createMemoryState();
-}
-
-export function isMemoryBackend() {
-  if (String(process.env.DATA_BACKEND || '').trim().toLowerCase() === 'memory') return true;
-  if (process.env.DB_PATH === ':memory:') return true;
-  const disabled = String(process.env.FIREBASE_SYNC_DISABLED || '').trim().toLowerCase();
-  return disabled === '1' || disabled === 'true' || disabled === 'yes' || disabled === 'on';
 }
 
 function projectId() {
@@ -198,9 +390,12 @@ async function assertOk(response, action) {
 export async function getDoc(collection, id) {
   if (id === null || id === undefined) return null;
   const docId = String(id);
-  if (isMemoryBackend()) {
+  if (BACKEND === 'memory') {
     const data = memoryCollection(collection).get(docId);
     return data ? clone(data) : null;
+  }
+  if (BACKEND === 'sqlite') {
+    return sqliteGetDoc(collection, docId);
   }
   const response = await firestoreRequest('GET', `${collection}/${encodeURIComponent(docId)}`);
   if (response.status === 404) return null;
@@ -212,8 +407,12 @@ export async function getDoc(collection, id) {
 export async function setDoc(collection, id, data) {
   const docId = String(id);
   const payload = clone(data);
-  if (isMemoryBackend()) {
+  if (BACKEND === 'memory') {
     memoryCollection(collection).set(docId, payload);
+    return;
+  }
+  if (BACKEND === 'sqlite') {
+    sqliteSetDoc(collection, docId, data);
     return;
   }
   const response = await firestoreRequest('PATCH', `${collection}/${encodeURIComponent(docId)}`, {
@@ -229,7 +428,7 @@ function definedEntries(data) {
 export async function updateDoc(collection, id, patch) {
   const docId = String(id);
   const entries = definedEntries(patch);
-  if (isMemoryBackend()) {
+  if (BACKEND === 'memory') {
     const collectionMap = memoryCollection(collection);
     const current = collectionMap.get(docId);
     if (!current) return false;
@@ -237,6 +436,9 @@ export async function updateDoc(collection, id, patch) {
     for (const [key, value] of entries) next[key] = clone(value);
     collectionMap.set(docId, next);
     return true;
+  }
+  if (BACKEND === 'sqlite') {
+    return sqliteUpdateDoc(collection, docId, Object.fromEntries(entries));
   }
   if (entries.length === 0) return true;
   const body = { fields: encodeFields(Object.fromEntries(entries)) };
@@ -251,8 +453,12 @@ export async function updateDoc(collection, id, patch) {
 
 export async function deleteDoc(collection, id) {
   const docId = String(id);
-  if (isMemoryBackend()) {
+  if (BACKEND === 'memory') {
     memoryCollection(collection).delete(docId);
+    return;
+  }
+  if (BACKEND === 'sqlite') {
+    sqliteDeleteDoc(collection, docId);
     return;
   }
   const response = await firestoreRequest('DELETE', `${collection}/${encodeURIComponent(docId)}`);
@@ -269,13 +475,16 @@ export async function deleteDoc(collection, id) {
  * Retorna `[{ ...campos, _docId }]`.
  */
 export async function queryCollection(collection, where = null) {
-  if (isMemoryBackend()) {
+  if (BACKEND === 'memory') {
     const rows = [];
     for (const [docId, data] of memoryCollection(collection).entries()) {
       if (where && data[where.field] !== where.value) continue;
       rows.push({ ...clone(data), _docId: docId });
     }
     return rows;
+  }
+  if (BACKEND === 'sqlite') {
+    return sqliteQueryCollection(collection, where);
   }
 
   const structuredQuery = {
@@ -307,10 +516,13 @@ export async function queryCollection(collection, where = null) {
 export async function reserveIds(collection, count = 1) {
   const amount = Math.max(0, Math.trunc(Number(count) || 0));
   if (amount === 0) return { first: 0, last: 0 };
-  if (isMemoryBackend()) {
+  if (BACKEND === 'memory') {
     const last = (memoryState.counters.get(collection) || 0) + amount;
     memoryState.counters.set(collection, last);
     return { first: last - amount + 1, last };
+  }
+  if (BACKEND === 'sqlite') {
+    return sqliteReserveIds(collection, amount);
   }
   const response = await firestoreRequest('POST', ':commit', {
     body: {
@@ -347,8 +559,12 @@ export async function nextId(collection) {
 /** Define o contador de IDs de uma coleção (usado no seed/migração). */
 export async function setCounter(collection, value) {
   const last = Math.max(0, Math.trunc(Number(value) || 0));
-  if (isMemoryBackend()) {
+  if (BACKEND === 'memory') {
     memoryState.counters.set(collection, last);
+    return;
+  }
+  if (BACKEND === 'sqlite') {
+    sqliteSetCounter(collection, last);
     return;
   }
   await setDoc('counters', collection, { value: last });
@@ -383,7 +599,7 @@ export async function commitWrites(writes) {
   const list = (writes || []).filter(Boolean);
   if (list.length === 0) return;
 
-  if (isMemoryBackend()) {
+  if (BACKEND === 'memory') {
     for (const write of list) {
       const collection = memoryCollection(write.collection);
       const docId = String(write.id);
@@ -402,6 +618,11 @@ export async function commitWrites(writes) {
     return;
   }
 
+  if (BACKEND === 'sqlite') {
+    sqliteCommitWrites(list);
+    return;
+  }
+
   const encoded = list.map(buildFirestoreWrite).filter(Boolean);
   for (let index = 0; index < encoded.length; index += COMMIT_CHUNK_SIZE) {
     const chunk = encoded.slice(index, index + COMMIT_CHUNK_SIZE);
@@ -416,9 +637,13 @@ export async function commitWrites(writes) {
  */
 export async function clearCollections(collections) {
   const names = [...new Set(collections)];
-  if (isMemoryBackend()) {
+  if (BACKEND === 'memory') {
     for (const name of names) memoryState.collections.delete(name);
     for (const name of names) memoryState.counters.delete(name);
+    return;
+  }
+  if (BACKEND === 'sqlite') {
+    sqliteClearCollections(names);
     return;
   }
   for (const collection of names) {

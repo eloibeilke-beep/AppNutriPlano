@@ -17,6 +17,18 @@ for (const envFile of [path.join(repoRoot, '.env'), path.join(serverRoot, '.env'
   }
 }
 
+// Inicializa o backend SQLite (se for o caso) antes de qualquer operação de dados.
+const { isSQLiteBackend, initSQLiteBackend, isMemoryBackend } = await import('./store.js');
+if (isSQLiteBackend()) {
+  const { db } = await import('./db.js');
+  initSQLiteBackend(db);
+  console.log('  [store] Backend: SQLite →', db.name || 'banco em disco');
+} else if (isMemoryBackend()) {
+  console.log('  [store] Backend: memória (dados não persistem)');
+} else {
+  console.log('  [store] Backend: Firestore');
+}
+
 const { seedIfEmpty } = await import('./seed.js');
 const seeded = await seedIfEmpty();
 if (seeded.seeded) {
