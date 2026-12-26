@@ -30,6 +30,7 @@ export interface StaffMember {
   createdAt: string;
   clientsCount: number;
   activePlansCount: number;
+  active: boolean;
 }
 
 /** Opção de nutricionista exibida em transferências de paciente. */

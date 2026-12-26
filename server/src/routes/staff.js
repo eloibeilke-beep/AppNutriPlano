@@ -11,8 +11,10 @@ import {
   getStaffRow as findStaffRow,
   getUserById,
   isMemoryBackend,
+  listClientRows,
   listPlanRows,
   listStaffRows,
+  transferClientNutritionist,
   updateUserRecord,
 } from '../repo.js';
 

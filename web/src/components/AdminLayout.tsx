@@ -19,12 +19,12 @@ import { useAuth } from '../context/AuthContext';
 
 const NAV_ITEMS = [
   { to: '/admin', label: 'Visão geral', icon: LayoutDashboard, end: true },
-  { to: '/admin/clientes', label: 'Pacientes', adminLabel: 'Nutricionistas', icon: UsersRound },
+  { to: '/admin/clientes', label: 'Pacientes', icon: UsersRound },
   { to: '/admin/cardapios', label: 'Cardápios', icon: NotebookText },
   { to: '/admin/alimentos', label: 'Alimentos', icon: Apple },
   { to: '/admin/compras', label: 'Compras', icon: ShoppingBasket },
   { to: '/admin/mensagens', label: 'Orientações', icon: MessageSquareText },
-  { to: '/admin/equipe', label: 'Equipe', icon: UserCog, adminOnly: true },
+  { to: '/admin/equipe', label: 'Nutricionistas', icon: UserCog, adminOnly: true },
 ];
 
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
@@ -90,7 +90,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
               {({ isActive }) => (
                 <>
                   <Icon className={`h-[19px] w-[19px] shrink-0 ${isActive ? 'text-brand-700' : 'text-white/55 group-hover:text-white'}`} />
-                  <span className="flex-1">{isSuperadmin && item.adminLabel ? item.adminLabel : item.label}</span>
+                  <span className="flex-1">{item.label}</span>
                   {isActive && <span className="h-1.5 w-1.5 rounded-full bg-accent-500" />}
                 </>
               )}

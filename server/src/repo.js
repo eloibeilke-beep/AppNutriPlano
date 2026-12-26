@@ -218,6 +218,7 @@ function userFromDoc(doc) {
     createdAt: doc.createdAt || doc.created_at || new Date().toISOString(),
     clientId: doc.clientId == null ? null : Number(doc.clientId),
     firebaseUid: doc.firebaseUid || null,
+    active: doc.active !== false, // padrão true; false = suspenso
   };
 }
 
@@ -316,6 +317,7 @@ export async function listStaffRows() {
       role: user.role,
       avatarColor: user.avatarColor,
       createdAt: user.createdAt,
+      active: user.active,
       clientsCount: clientsByNutritionist.get(user.id) || 0,
       activePlansCount: activePlansByNutritionist.get(user.id) || 0,
     }))

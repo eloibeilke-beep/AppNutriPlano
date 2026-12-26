@@ -22,6 +22,9 @@ router.post('/login', async (req, res) => {
   if (!user || !bcrypt.compareSync(parsed.data.password, user.passwordHash)) {
     return res.status(401).json({ error: 'E-mail ou senha inválidos.' });
   }
+  if (user.active === false) {
+    return res.status(403).json({ error: 'Esta conta está suspensa. Entre em contato com o administrador.' });
+  }
   return res.json(await authPayload(user));
 });
 
