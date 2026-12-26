@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   CalendarDays,
+  CalendarRange,
   Check,
   ChevronDown,
   ChevronUp,
@@ -356,6 +357,14 @@ export function HomePage() {
                 >
                   <CalendarDays className="h-3.5 w-3.5" /> Semana
                 </Link>
+                {plan.hasOptions && (
+                  <Link
+                    to="/app/cardapio/semanal"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-accent-500 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-accent-600"
+                  >
+                    <CalendarRange className="h-3.5 w-3.5" /> Planejar semana
+                  </Link>
+                )}
                 <Link
                   to="/app/compras"
                   className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-white/15"

@@ -18,6 +18,7 @@ import { MessagesPage } from './pages/admin/MessagesPage';
 import { TeamPage } from './pages/admin/TeamPage';
 import { HomePage } from './pages/client/HomePage';
 import { WeekPage } from './pages/client/WeekPage';
+import { WeekPlannerPage } from './pages/client/WeekPlannerPage';
 import { DayPage } from './pages/client/DayPage';
 import { ClientShoppingPage } from './pages/client/ClientShoppingPage';
 import { ClientChatPage } from './pages/client/ClientChatPage';
@@ -140,6 +141,7 @@ export function App() {
           <Route path="/app" element={<ClientLayout />}>
             <Route index element={<HomePage />} />
             <Route path="cardapio" element={<WeekPage />} />
+            <Route path="cardapio/semanal" element={<WeekPlannerPage />} />
             <Route path="cardapio/:weekday" element={<DayPage />} />
             <Route path="compras" element={<ClientShoppingPage />} />
             <Route path="conversa" element={<ClientChatPage />} />

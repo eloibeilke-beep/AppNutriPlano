@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   ArrowRight,
   CalendarDays,
+  CalendarRange,
   ChevronRight,
   Flame,
   MessageCircle,
@@ -152,26 +153,40 @@ export function WeekPage() {
       </section>
 
       {plan.hasOptions && (
-        <section className="card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
-          <div className="flex items-start gap-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-brand-50 text-brand-700">
-              <ArrowLeftRight className="h-4 w-4" />
-            </span>
+        <section className="card p-4 sm:p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-brand-50 text-brand-700">
+                <ArrowLeftRight className="h-4 w-4" />
+              </span>
+              <div>
+                <h2 className="text-sm font-bold text-ink">Semana A e Semana B</h2>
+                <p className="mt-0.5 max-w-xl text-xs leading-relaxed text-muted">
+                  O cardápio alterna automaticamente entre A e B a cada 7 dias. Escolha as opções em uma tela só para os
+                  7 dias da semana ou toque em um dia para ver as refeições por período. Use o botão para inverter as
+                  escolhas entre as semanas.
+                </p>
+              </div>
+            </div>
+            <WeekToggle
+              weekIndex={plan.weekIndex}
+              currentWeek={currentWeek}
+              onChangeWeek={(next) => setWeek(next)}
+              onSwap={() => void swapWeeks()}
+              swapping={swapping}
+            />
+          </div>
+          <div className="mt-4 flex flex-col gap-3 rounded-2xl border border-brand-100 bg-brand-50/60 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-sm font-bold text-ink">Semana A e Semana B</h2>
-              <p className="mt-0.5 max-w-xl text-xs leading-relaxed text-muted">
-                O cardápio alterna automaticamente entre A e B a cada 7 dias. Toque em um dia para escolher as opções de
-                cada refeição ou use o botão para inverter as escolhas entre as semanas.
+              <p className="text-[13px] font-bold text-ink">Planeje os 7 dias de uma vez</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted">
+                Veja todas as opções da nutricionista e escolha o que combina com cada dia da semana.
               </p>
             </div>
+            <Link to="/app/cardapio/semanal" className="btn btn-primary btn-sm shrink-0">
+              <CalendarRange className="h-3.5 w-3.5" /> Planejar a semana
+            </Link>
           </div>
-          <WeekToggle
-            weekIndex={plan.weekIndex}
-            currentWeek={currentWeek}
-            onChangeWeek={(next) => setWeek(next)}
-            onSwap={() => void swapWeeks()}
-            swapping={swapping}
-          />
         </section>
       )}
 

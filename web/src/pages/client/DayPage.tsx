@@ -5,6 +5,7 @@ import {
   ArrowLeftRight,
   ArrowRight,
   CalendarDays,
+  CalendarRange,
   ChevronLeft,
   ChevronRight,
   Flame,
@@ -335,13 +336,18 @@ export function DayPage() {
               </p>
             </div>
           </div>
-          <WeekToggle
-            weekIndex={plan.weekIndex}
-            currentWeek={currentWeek}
-            onChangeWeek={(next) => setViewWeek(next)}
-            onSwap={() => void swapWeeks()}
-            swapping={swapping}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <WeekToggle
+              weekIndex={plan.weekIndex}
+              currentWeek={currentWeek}
+              onChangeWeek={(next) => setViewWeek(next)}
+              onSwap={() => void swapWeeks()}
+              swapping={swapping}
+            />
+            <Link to="/app/cardapio/semanal" className="btn btn-soft btn-sm">
+              <CalendarRange className="h-3.5 w-3.5" /> Planejar semana
+            </Link>
+          </div>
         </section>
       )}
 
