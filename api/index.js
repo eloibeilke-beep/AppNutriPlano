@@ -4,24 +4,38 @@
  * O front-end (web/dist) e a API (/api/*) ficam no mesmo projeto/domínio,
  * então o login por e-mail/senha funciona sem VITE_API_URL nem CORS.
  *
- * Toda a persistência é feita no Cloud Firestore (veja server/src/store.js e
- * server/src/repo.js), então não há banco local/snapshot em disco: os dados
- * sobrevivem a cold starts e deploys. As credenciais vêm das variáveis de
- * ambiente do Vercel (FIREBASE_SERVICE_ACCOUNT_JSON e FIREBASE_PROJECT_ID).
+ * Estratégia de backend:
+ *  - Se FIREBASE_SERVICE_ACCOUNT_JSON (ou equivalente) estiver definido:
+ *      usa Firestore → dados persistem entre deploys e cold starts.
+ *  - Caso contrário (sem credenciais Firebase):
+ *      usa memória com seed de demonstração carregado a cada cold start.
+ *      Os dados são perdidos quando a função "dorme", mas o app funciona
+ *      normalmente para demonstração / testes.
  *
- * Na Vercel, forçamos DATA_BACKEND=firestore porque o disco é efêmero.
- * As credenciais Firebase devem estar nas variáveis de ambiente do projeto.
+ * Para persistência real na Vercel, configure as variáveis de ambiente:
+ *   FIREBASE_PROJECT_ID e FIREBASE_SERVICE_ACCOUNT_JSON
  */
 
-// Força Firestore na Vercel antes de qualquer import do store.js
-process.env.DATA_BACKEND = 'firestore';
+const hasFirebase =
+  process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
+  process.env.FIREBASE_SERVICE_ACCOUNT ||
+  process.env.GOOGLE_SERVICE_ACCOUNT_JSON ||
+  process.env.GOOGLE_APPLICATION_CREDENTIALS ||
+  process.env.FIREBASE_ACCESS_TOKEN ||
+  process.env.GOOGLE_OAUTH_ACCESS_TOKEN;
+
+if (!hasFirebase) {
+  // Sem Firebase: força backend em memória para evitar erros de credencial.
+  process.env.DATA_BACKEND = 'memory';
+} else {
+  process.env.DATA_BACKEND = 'firestore';
+}
 
 let appPromise = null;
 
 async function getApp() {
   if (!appPromise) {
     appPromise = (async () => {
-      // Garante seed/superadmin antes de subir o app (mesmo fluxo do index.js)
       const { seedIfEmpty } = await import('../server/src/seed.js');
       await seedIfEmpty();
       const { ensureSuperadmin } = await import('../server/src/superadmin.js');
