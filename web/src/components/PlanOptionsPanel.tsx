@@ -295,32 +295,50 @@ export function PlanOptionsPanel({
   const { toast } = useToast();
   const [formTarget, setFormTarget] = useState<{ slot: SlotKey; option: PlanOption | null } | null>(null);
   const [pickerOptionId, setPickerOptionId] = useState<number | null>(null);
+  const [pendingPickerOptionId, setPendingPickerOptionId] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PlanOption | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const optionsBySlot = plan.optionsBySlot ?? {};
+
+  // Quando o plano atualizar e a opção pendente já estiver nele, abre o picker
+  useEffect(() => {
+    if (pendingPickerOptionId == null) return;
+    const found = plan.options.find((o) => o.id === pendingPickerOptionId);
+    if (found) {
+      setPickerOptionId(pendingPickerOptionId);
+      setPendingPickerOptionId(null);
+    }
+  }, [plan.options, pendingPickerOptionId]);
+
   const pickerOption =
-    pickerOptionId != null ? plan.options.find((option) => option.id === pickerOptionId) ?? null : null;
+    pickerOptionId != null
+      ? (plan.options.find((o) => o.id === pickerOptionId) ??
+         Object.values(optionsBySlot).flat().find((o) => o.id === pickerOptionId) ??
+         null)
+      : null;
 
   const saveOption = async (
     slot: SlotKey,
     data: { title: string; time: string; guidance: string },
     option: PlanOption | null,
   ) => {
-    const result = option
-      ? await api<{ plan: Plan }>(`/api/plans/options/${option.id}`, {
-          method: 'PUT',
-          body: data,
-        })
-      : await api<{ plan: Plan; optionId: number }>(`/api/plans/${plan.id}/options`, {
-          method: 'POST',
-          body: { slot, ...data },
-        });
-    onPlanChange(result.plan);
-    toast(option ? 'Opção atualizada.' : 'Opção criada. Adicione os alimentos agora.');
-    // Se for nova opção, abre o picker de alimentos imediatamente
-    if (!option && 'optionId' in result) {
-      setPickerOptionId(result.optionId);
+    if (option) {
+      const result = await api<{ plan: Plan }>(`/api/plans/options/${option.id}`, {
+        method: 'PUT',
+        body: data,
+      });
+      onPlanChange(result.plan);
+      toast('Opção atualizada.');
+    } else {
+      const result = await api<{ plan: Plan; optionId: number }>(`/api/plans/${plan.id}/options`, {
+        method: 'POST',
+        body: { slot, ...data },
+      });
+      onPlanChange(result.plan);
+      toast('Opção criada. Adicione os alimentos agora.');
+      // Agenda abertura do picker para depois do plano atualizar no componente pai
+      setPendingPickerOptionId(result.optionId);
     }
   };
 
