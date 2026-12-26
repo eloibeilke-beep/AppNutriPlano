@@ -34,7 +34,8 @@ export function parseShoppingQuery(query) {
 export function buildPlanShopping(planId, { startDate, days }) {
   const { plan, meals } = planMealsForShopping(planId);
   if (!plan) return null;
-  const shopping = calcShopping(meals, { startDate, days });
+  // A alternância Semana A/B acompanha a data de início do plano.
+  const shopping = calcShopping(meals, { startDate, days, anchorDate: plan.startDate });
   return {
     plan: {
       id: plan.id,

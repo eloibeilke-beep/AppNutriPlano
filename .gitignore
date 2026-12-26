@@ -23,3 +23,6 @@ web/ios/App/Pods/
 web/ios/App/App/public/
 web/ios/App/App.xcworkspace/xcuserdata/
 web/ios/App/App.xcodeproj/xcuserdata/
+
+.vercel
+.env*

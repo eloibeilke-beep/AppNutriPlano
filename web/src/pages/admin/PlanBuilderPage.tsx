@@ -8,6 +8,7 @@ import {
   ChefHat,
   Clock3,
   Info,
+  ListChecks,
   NotebookText,
   Pencil,
   Plus,
@@ -37,11 +38,12 @@ import {
   WEEKDAYS_SHORT,
   weekdayFromISO,
 } from '../../lib/format';
-import type { Plan, PlanItem, PlanMeal, SlotKey } from '../../types';
+import type { Plan, PlanItem, PlanMeal, PlanOption, SlotKey } from '../../types';
 import { useToast } from '../../context/ToastContext';
 import { Avatar } from '../../components/Avatar';
 import { FoodPickerModal } from '../../components/FoodPickerModal';
 import { MealBubble } from '../../components/MealIcon';
+import { PlanOptionsPanel } from '../../components/PlanOptionsPanel';
 import { ShoppingPanel } from '../../components/ShoppingPanel';
 import {
   ConfirmDialog,
@@ -52,7 +54,7 @@ import {
   Spinner,
 } from '../../components/ui';
 
-type BuilderTab = 'cardapio' | 'compras';
+type BuilderTab = 'cardapio' | 'opcoes' | 'compras';
 
 // ---------------------------------------------------------------------------
 // Linha de item editável
@@ -252,6 +254,64 @@ function MealCard({
         </p>
       </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Cartão de refeição com opções definidas pela nutricionista
+// ---------------------------------------------------------------------------
+
+function SlotOptionsSummary({
+  slot,
+  options,
+  onManage,
+}: {
+  slot: SlotKey;
+  options: PlanOption[];
+  onManage: () => void;
+}) {
+  const meta = SLOT_META[slot];
+  return (
+    <article className="card overflow-hidden border-brand-200/80 bg-gradient-to-br from-brand-50/70 via-white to-white">
+      <div className="flex items-start gap-3 border-b border-line/70 px-4 py-4 sm:px-5">
+        <MealBubble slot={slot} size="md" />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-[15px] font-bold tracking-[-0.01em] text-ink">{meta.label}</h3>
+            <span className="chip bg-brand-100 px-2.5 py-0.5 text-[10.5px] text-brand-800">
+              {options.length} {options.length === 1 ? 'opção' : 'opções'} para o paciente
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-muted">
+            O paciente escolhe uma destas opções em cada dia da semana.
+          </p>
+        </div>
+      </div>
+
+      <ul className="divide-y divide-line/60 px-4 sm:px-5">
+        {options.map((option, index) => (
+          <li key={option.id} className="flex items-center gap-3 py-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-[11.5px] font-bold text-brand-800">
+              {index + 1}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[13.5px] font-semibold text-ink">{option.title}</p>
+              <p className="mt-0.5 text-[11px] text-muted">
+                {option.time} · {option.items.length} {option.items.length === 1 ? 'alimento' : 'alimentos'} ·{' '}
+                {num(option.totals.kcal, 0)} kcal
+              </p>
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/70 bg-[#fbfbf8] px-4 py-3 sm:px-5">
+        <p className="text-[11.5px] text-muted">Refeição com opções definidas pela nutricionista</p>
+        <button type="button" className="btn btn-soft btn-sm" onClick={onManage}>
+          <ListChecks className="h-3.5 w-3.5" /> Gerenciar opções
+        </button>
+      </div>
+    </article>
   );
 }
 
@@ -542,7 +602,8 @@ export function PlanBuilderPage() {
 
   const today = todayISO();
   const todayWeekday = weekdayFromISO(today);
-  const tab: BuilderTab = searchParams.get('tab') === 'compras' ? 'compras' : 'cardapio';
+  const tabParam = searchParams.get('tab');
+  const tab: BuilderTab = tabParam === 'compras' ? 'compras' : tabParam === 'opcoes' ? 'opcoes' : 'cardapio';
   const dayParam = Number(searchParams.get('day'));
   const weekday = Number.isInteger(dayParam) && dayParam >= 0 && dayParam <= 6 ? dayParam : todayWeekday;
 
@@ -553,7 +614,7 @@ export function PlanBuilderPage() {
     setSearchParams(next, { replace: true });
   };
 
-  const setTab = (next: BuilderTab) => setParam('tab', next === 'compras' ? 'compras' : null);
+  const setTab = (next: BuilderTab) => setParam('tab', next === 'cardapio' ? null : next);
   const setWeekday = (next: number) => setParam('day', String(next));
 
   const pickerMeal = useMemo(
@@ -798,11 +859,13 @@ export function PlanBuilderPage() {
           {(
             [
               { key: 'cardapio' as const, label: 'Montar cardápio', icon: UtensilsCrossed },
+              { key: 'opcoes' as const, label: 'Opções do paciente', icon: ListChecks },
               { key: 'compras' as const, label: 'Lista de compras', icon: ShoppingBasket },
             ]
           ).map((item) => {
             const Icon = item.icon;
             const active = tab === item.key;
+            const optionCount = item.key === 'opcoes' ? (plan.options?.length ?? 0) : 0;
             return (
               <button
                 key={item.key}
@@ -817,19 +880,33 @@ export function PlanBuilderPage() {
                 }`}
               >
                 <Icon className="h-4 w-4" /> {item.label}
+                {optionCount > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                      active ? 'bg-white/20 text-white' : 'bg-brand-50 text-brand-800'
+                    }`}
+                  >
+                    {optionCount}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
-        {tab === 'cardapio' && (
+        {tab !== 'compras' && (
           <p className="flex items-center gap-1.5 text-[11.5px] text-muted">
-            <Info className="h-3.5 w-3.5" /> As alterações são salvas automaticamente.
+            <Info className="h-3.5 w-3.5" />{' '}
+            {tab === 'cardapio'
+              ? 'As alterações são salvas automaticamente.'
+              : 'As opções valem para todos os dias da semana e são salvas automaticamente.'}
           </p>
         )}
       </div>
 
       {tab === 'compras' ? (
         <ShoppingPanel mode="plan" planId={plan.id} key={plan.id} />
+      ) : tab === 'opcoes' ? (
+        <PlanOptionsPanel plan={plan} onPlanChange={applyPlan} />
       ) : (
         <div className="space-y-5">
           {/* Refeições por dia */}
@@ -970,6 +1047,17 @@ export function PlanBuilderPage() {
             <div className="mt-4 grid gap-4 xl:grid-cols-2">
               {currentSlots.map((slot) => {
                 const meta = SLOT_META[slot];
+                const slotOptions = plan.optionsBySlot?.[slot] ?? [];
+                if (slotOptions.length > 0) {
+                  return (
+                    <SlotOptionsSummary
+                      key={slot}
+                      slot={slot}
+                      options={slotOptions}
+                      onManage={() => setTab('opcoes')}
+                    />
+                  );
+                }
                 const meal = day.meals.find((entry) => entry.slot === slot);
                 if (!meal) {
                   return (

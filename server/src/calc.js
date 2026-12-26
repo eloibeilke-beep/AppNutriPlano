@@ -50,6 +50,24 @@ export function addDaysISO(iso, amount) {
   return formatISODate(date);
 }
 
+/** Índice absoluto do dia (em dias desde 1970-01-01), imune a fuso/horário de verão. */
+function dayIndexFromISO(iso) {
+  const [year, month, day] = iso.split('-').map(Number);
+  return Math.floor(Date.UTC(year, month - 1, day) / 86400000);
+}
+
+/**
+ * Alternância semanal do plano: 0 = Semana A, 1 = Semana B.
+ * A semana que contém a data de início do plano é a Semana A; a cada 7 dias
+ * a semana seguinte alterna automaticamente (A, B, A, B...).
+ */
+export function weekParityForDate(anchorDate, dateISO) {
+  const anchorIdx = dayIndexFromISO(anchorDate);
+  const dateIdx = dayIndexFromISO(dateISO);
+  const weekIndex = Math.max(0, Math.floor((dateIdx - anchorIdx) / 7));
+  return weekIndex % 2;
+}
+
 /**
  * Conta quantas vezes cada dia da semana (0=segunda ... 6=domingo) aparece
  * no período [startDate, startDate + days - 1].
@@ -119,21 +137,38 @@ export function calcPurchaseForFood(food, cookedG) {
 }
 
 /**
- * @param {Array<{weekday:number, items:Array<{amountG:number, food:object}>}>} planMeals
- * @param {{startDate:string, days:number}} options
+ * @param {Array<{weekday:number, week?:number, items:Array<{amountG:number, food:object}>}>} planMeals
+ *   `week` (0 = Semana A, 1 = Semana B) é opcional. Quando presente, a refeição
+ *   só é contada nas ocorrências daquela semana (alternância a partir de anchorDate).
+ * @param {{startDate:string, days:number, anchorDate?:string}} options
  */
-export function calcShopping(planMeals, { startDate, days }) {
+export function calcShopping(planMeals, { startDate, days, anchorDate = startDate }) {
   if (!Number.isInteger(days) || days < 1 || days > 366) {
     throw new Error('Período inválido. Informe entre 1 e 366 dias.');
   }
   const { counts, endDate } = countWeekdays(startDate, days);
+  // Valida a data âncora (usada para alternar Semana A / Semana B).
+  parseISODate(anchorDate);
+  const startIdx = dayIndexFromISO(startDate);
+  const anchorIdx = dayIndexFromISO(anchorDate);
+  const weekCounts = Array.from({ length: 7 }, () => [0, 0]);
+  const cursor = parseISODate(startDate);
+  for (let i = 0; i < days; i += 1) {
+    const weekday = isoWeekday(cursor.getDay());
+    const weekIndex = Math.max(0, Math.floor((startIdx + i - anchorIdx) / 7));
+    weekCounts[weekday][weekIndex % 2] += 1;
+    cursor.setDate(cursor.getDate() + 1);
+  }
 
   const byFood = new Map();
   const nutrition = { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 };
   let totalMeals = 0;
 
   for (const meal of planMeals) {
-    const occurrences = counts[meal.weekday] ?? 0;
+    const occurrences =
+      meal.week === 0 || meal.week === 1
+        ? (weekCounts[meal.weekday]?.[meal.week] ?? 0)
+        : (counts[meal.weekday] ?? 0);
     if (!occurrences) continue;
     totalMeals += occurrences;
     for (const item of meal.items) {

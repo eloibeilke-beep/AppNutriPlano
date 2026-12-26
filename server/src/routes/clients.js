@@ -67,6 +67,13 @@ const updateClientSchema = z.object({
   ...clientFields,
 });
 
+const transferClientSchema = z.object({
+  nutritionistId: z.coerce
+    .number()
+    .int('Selecione uma nutricionista de destino válida.')
+    .positive('Selecione uma nutricionista de destino válida.'),
+});
+
 router.use(requireAuth);
 
 // Lista de pacientes (nutricionista/admin)
@@ -77,14 +84,33 @@ router.get('/', requireStaff, (req, res) => {
   res.json({ clients });
 });
 
+// Nutricionistas disponíveis como destino de transferência de paciente
+router.get('/nutritionists', requireStaff, (_req, res) => {
+  const nutritionists = db
+    .prepare(
+      `SELECT u.id, u.name, u.email, u.avatar_color AS avatarColor,
+              (SELECT COUNT(*) FROM clients c WHERE c.nutritionist_id = u.id) AS clientsCount
+       FROM users u
+       WHERE u.role = 'nutritionist'
+       ORDER BY u.name COLLATE NOCASE, u.id`,
+    )
+    .all();
+  res.json({ nutritionists });
+});
+
 // Cria paciente + usuário de acesso
 router.post('/', requireStaff, (req, res) => {
   const data = parseBody(createClientSchema, req, res);
   if (!data) return;
 
-  const existing = db.prepare('SELECT id FROM users WHERE lower(email) = ?').get(data.email);
+  const existing = db.prepare('SELECT id, role FROM users WHERE lower(email) = ?').get(data.email);
   if (existing) {
-    return res.status(409).json({ error: 'Já existe uma conta com este e-mail.' });
+    return res.status(409).json({
+      error:
+        existing.role === 'client'
+          ? 'Já existe um paciente com este e-mail. Para trocar de nutricionista, transfira o prontuário em vez de criar um novo cadastro.'
+          : 'Já existe uma conta com este e-mail.',
+    });
   }
 
   const created = db.transaction(() => {
@@ -128,7 +154,7 @@ router.post('/', requireStaff, (req, res) => {
       ).run(clientId, todayISO(), data.initialWeightKg, 'Peso inicial', now);
     }
     return clientId;
-  });
+  })();
 
   const row = getClientRow(created);
   return res.status(201).json({ client: summarizeClient(row, req.user.id) });
@@ -175,6 +201,48 @@ router.get('/:id', (req, res) => {
     plans,
     weights: getWeightRows(clientId),
     nutritionist: nutritionist ?? null,
+  });
+});
+
+// Transfere o paciente (com todos os cardápios e o histórico) para outra nutricionista
+router.post('/:id/transfer', requireStaff, (req, res) => {
+  const clientId = parseId(req.params.id);
+  if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
+  const row = getClientRow(clientId);
+  if (!row) return res.status(404).json({ error: 'Paciente não encontrado.' });
+  if (!canEditClient(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
+
+  const data = parseBody(transferClientSchema, req, res);
+  if (!data) return;
+
+  const target = db
+    .prepare(
+      `SELECT id, name, email, avatar_color AS avatarColor FROM users
+       WHERE id = ? AND role = 'nutritionist'`,
+    )
+    .get(data.nutritionistId);
+  if (!target) {
+    return res.status(404).json({ error: 'Selecione uma nutricionista de destino válida.' });
+  }
+  if (target.id === row.nutritionistId) {
+    return res.status(409).json({ error: 'O paciente já está com esta nutricionista.' });
+  }
+
+  db.transaction(() => {
+    db.prepare('UPDATE clients SET nutritionist_id = ? WHERE id = ?').run(target.id, clientId);
+    // O histórico de cardápios acompanha o paciente para manter as contagens e permissões coerentes.
+    db.prepare('UPDATE plans SET nutritionist_id = ? WHERE client_id = ?').run(target.id, clientId);
+  })();
+
+  const updated = getClientRow(clientId);
+  res.json({
+    client: summarizeClient(updated, req.user.id),
+    nutritionist: {
+      id: target.id,
+      name: target.name,
+      email: target.email,
+      avatarColor: target.avatarColor || 'emerald',
+    },
   });
 });
 

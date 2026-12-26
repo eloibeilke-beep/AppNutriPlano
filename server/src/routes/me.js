@@ -10,13 +10,15 @@ import {
   hydratePlan,
   todayISO,
 } from '../helpers.js';
-import { isoWeekday } from '../mealSlots.js';
-import { parseISODate } from '../calc.js';
+import { SLOT_META, isoWeekday, slotsFor } from '../mealSlots.js';
+import { parseISODate, weekParityForDate } from '../calc.js';
 import { ISODate, parseBody } from '../validate.js';
 import { buildPlanShopping, parseShoppingQuery } from '../shoppingService.js';
 
 const router = Router();
 router.use(requireAuth);
+
+const SLOT_KEYS = Object.keys(SLOT_META);
 
 function requireClient(req, res, next) {
   if (req.user.role !== 'client') {
@@ -41,6 +43,32 @@ function lastGuidanceFor(clientId) {
       )
       .get(clientId) ?? null
   );
+}
+
+/** Aceita 0/1 ou "a"/"b" (case-insensitive). Retorna undefined se omitido e null se inválido. */
+function parseWeekValue(value) {
+  if (value === undefined || value === null || value === '') return undefined;
+  const normalized = String(value).trim().toLowerCase();
+  if (normalized === '0' || normalized === 'a') return 0;
+  if (normalized === '1' || normalized === 'b') return 1;
+  return null;
+}
+
+/**
+ * Alternância automática: a semana que contém o início do plano é a Semana A;
+ * as semanas seguintes alternam A, B, A, B...
+ */
+function currentWeekFor(planRow, date = todayISO()) {
+  return weekParityForDate(planRow.startDate, date);
+}
+
+/** Hidrata o plano do paciente resolvendo as opções pela escolha da semana solicitada. */
+function hydrateForClient(planRow, { week, date } = {}) {
+  const currentWeek = currentWeekFor(planRow, date);
+  const weekIndex = week === 0 || week === 1 ? week : currentWeek;
+  const plan = hydratePlan(planRow.id, { week: weekIndex });
+  if (!plan) return null;
+  return { ...plan, currentWeek, weekIndex };
 }
 
 router.get('/today', (req, res) => {
@@ -83,7 +111,8 @@ router.get('/today', (req, res) => {
     });
   }
 
-  const plan = hydratePlan(activeRow.id);
+  const currentWeek = currentWeekFor(activeRow, date);
+  const plan = hydratePlan(activeRow.id, { week: currentWeek });
   const day = plan.week[weekday];
   const completedRows = db
     .prepare('SELECT meal_id AS mealId FROM meal_completions WHERE client_id = ? AND date = ?')
@@ -102,6 +131,10 @@ router.get('/today', (req, res) => {
       mealsPerDay: plan.mealsPerDay,
       startDate: plan.startDate,
       avgTotals: plan.avgTotals,
+      weekIndex: currentWeek,
+      currentWeek,
+      hasOptions: plan.hasOptions,
+      optionsBySlot: plan.optionsBySlot,
     },
     meals,
     totals: day.totals,
@@ -148,9 +181,138 @@ router.post('/completions', (req, res) => {
 });
 
 router.get('/plan', (req, res) => {
+  const week = parseWeekValue(req.query.week);
+  if (week === null) {
+    return res.status(400).json({ error: 'Semana inválida. Use 0 (Semana A) ou 1 (Semana B).' });
+  }
   const activeRow = getActivePlanRow(req.clientId);
   if (!activeRow) return res.json({ plan: null });
-  res.json({ plan: hydratePlan(activeRow.id) });
+  res.json({ plan: hydrateForClient(activeRow, { week }) });
+});
+
+// ---------- Escolhas de opção por dia da semana / semana A-B ----------
+
+router.post('/choices', (req, res) => {
+  const schema = z.object({
+    weekday: z.coerce.number().int('Dia da semana inválido.').min(0).max(6),
+    slot: z.enum(SLOT_KEYS, { message: 'Horário de refeição inválido.' }),
+    week: z.coerce.number().int('Semana inválida.').min(0).max(1).optional().default(0),
+    optionId: z.coerce.number().int('Opção inválida.').positive('Opção inválida.'),
+    viewWeek: z.coerce.number().int('Semana inválida.').min(0).max(1).optional(),
+  });
+  const data = parseBody(schema, req, res);
+  if (!data) return;
+
+  const activeRow = getActivePlanRow(req.clientId);
+  if (!activeRow) {
+    return res.status(404).json({ error: 'Você ainda não possui um cardápio ativo.' });
+  }
+  if (!slotsFor(activeRow.mealsPerDay).includes(data.slot)) {
+    return res.status(400).json({ error: 'Esta refeição não faz parte do seu cardápio.' });
+  }
+  const option = db
+    .prepare('SELECT id, slot FROM plan_meal_options WHERE id = ? AND plan_id = ?')
+    .get(data.optionId, activeRow.id);
+  if (!option || option.slot !== data.slot) {
+    return res.status(404).json({ error: 'Opção não encontrada para esta refeição.' });
+  }
+
+  db.prepare(
+    `INSERT INTO plan_meal_choices (plan_id, client_id, weekday, slot, week, option_id, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(plan_id, weekday, slot, week) DO UPDATE SET
+       client_id = excluded.client_id,
+       option_id = excluded.option_id,
+       updated_at = excluded.updated_at`,
+  ).run(activeRow.id, req.clientId, data.weekday, data.slot, data.week, data.optionId, nowISO());
+
+  res.json({
+    plan: hydrateForClient(activeRow, { week: data.viewWeek ?? data.week }),
+    choice: {
+      weekday: data.weekday,
+      slot: data.slot,
+      week: data.week,
+      optionId: data.optionId,
+    },
+  });
+});
+
+/** Inverte as escolhas entre Semana A (0) e Semana B (1). */
+router.post('/choices/swap', (req, res) => {
+  const schema = z.object({
+    viewWeek: z.coerce.number().int('Semana inválida.').min(0).max(1).optional(),
+  });
+  const data = parseBody(schema, req, res);
+  if (!data) return;
+
+  const activeRow = getActivePlanRow(req.clientId);
+  if (!activeRow) {
+    return res.status(404).json({ error: 'Você ainda não possui um cardápio ativo.' });
+  }
+
+  const now = nowISO();
+  db.transaction(() => {
+    const rows = db
+      .prepare(
+        `SELECT weekday, slot, week, option_id AS optionId
+         FROM plan_meal_choices WHERE plan_id = ?`,
+      )
+      .all(activeRow.id);
+    if (rows.length === 0) return;
+    db.prepare('DELETE FROM plan_meal_choices WHERE plan_id = ?').run(activeRow.id);
+    const insert = db.prepare(
+      `INSERT INTO plan_meal_choices (plan_id, client_id, weekday, slot, week, option_id, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const row of rows) {
+      insert.run(
+        activeRow.id,
+        req.clientId,
+        row.weekday,
+        row.slot,
+        row.week === 0 ? 1 : 0,
+        row.optionId,
+        now,
+      );
+    }
+  })();
+
+  res.json({ plan: hydrateForClient(activeRow, { week: data.viewWeek }) });
+});
+
+/** Copia as escolhas de uma semana para a outra. */
+router.post('/choices/copy', (req, res) => {
+  const schema = z
+    .object({
+      from: z.coerce.number().int('Semana inválida.').min(0).max(1),
+      to: z.coerce.number().int('Semana inválida.').min(0).max(1),
+      viewWeek: z.coerce.number().int('Semana inválida.').min(0).max(1).optional(),
+    })
+    .refine((data) => data.from !== data.to, {
+      message: 'Escolha semanas diferentes para copiar as escolhas.',
+    });
+  const data = parseBody(schema, req, res);
+  if (!data) return;
+
+  const activeRow = getActivePlanRow(req.clientId);
+  if (!activeRow) {
+    return res.status(404).json({ error: 'Você ainda não possui um cardápio ativo.' });
+  }
+
+  const now = nowISO();
+  db.transaction(() => {
+    db.prepare('DELETE FROM plan_meal_choices WHERE plan_id = ? AND week = ?').run(
+      activeRow.id,
+      data.to,
+    );
+    db.prepare(
+      `INSERT INTO plan_meal_choices (plan_id, client_id, weekday, slot, week, option_id, updated_at)
+       SELECT plan_id, client_id, weekday, slot, ?, option_id, ?
+       FROM plan_meal_choices WHERE plan_id = ? AND week = ?`,
+    ).run(data.to, now, activeRow.id, data.from);
+  })();
+
+  res.json({ plan: hydrateForClient(activeRow, { week: data.viewWeek ?? data.to }) });
 });
 
 router.get('/shopping', (req, res) => {

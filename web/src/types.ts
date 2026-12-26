@@ -32,6 +32,25 @@ export interface StaffMember {
   activePlansCount: number;
 }
 
+/** Opção de nutricionista exibida em transferências de paciente. */
+export interface NutritionistOption {
+  id: number;
+  name: string;
+  email: string;
+  avatarColor: string;
+  clientsCount?: number;
+}
+
+export interface TransferClientResponse {
+  client: ClientSummary;
+  nutritionist: {
+    id: number;
+    name: string;
+    email: string;
+    avatarColor: string;
+  };
+}
+
 export interface Food {
   id: number;
   name: string;
@@ -89,6 +108,40 @@ export interface PlanMeal {
   items: PlanItem[];
   totals: Totals;
   completed?: boolean;
+  /** Presente quando a refeição foi resolvida a partir de opções definidas pela nutricionista. */
+  hasOptions?: boolean;
+  optionId?: number;
+  optionTitle?: string;
+  optionIndex?: number;
+}
+
+export interface PlanOptionItem {
+  id: number;
+  optionId: number;
+  foodId: number;
+  amountG: number;
+  note: string;
+  food: Food;
+  purchasePreview: PurchasePreview;
+}
+
+export interface PlanOption {
+  id: number;
+  planId: number;
+  slot: SlotKey;
+  title: string;
+  time: string;
+  guidance: string;
+  sortOrder: number;
+  items: PlanOptionItem[];
+  totals: Totals;
+}
+
+export interface PlanChoice {
+  weekday: number;
+  slot: SlotKey;
+  week: 0 | 1;
+  optionId: number;
 }
 
 export interface PlanDay {
@@ -116,6 +169,14 @@ export interface Plan {
   activeDays: number;
   totalConfiguredMeals: number;
   slots: SlotKey[];
+  options: PlanOption[];
+  optionsBySlot: Partial<Record<SlotKey, PlanOption[]>>;
+  choices: PlanChoice[];
+  hasOptions: boolean;
+  /** Semana usada para resolver as opções exibidas (0 = A, 1 = B). */
+  weekIndex: 0 | 1;
+  /** Semana atual automática (apenas nas rotas do paciente). */
+  currentWeek?: 0 | 1;
 }
 
 export interface PlanSummary {
@@ -291,6 +352,10 @@ export interface TodayData {
     mealsPerDay: number;
     startDate: string;
     avgTotals: Totals;
+    hasOptions: boolean;
+    weekIndex: 0 | 1;
+    currentWeek: 0 | 1;
+    optionsBySlot: Partial<Record<SlotKey, PlanOption[]>>;
   } | null;
   meals: PlanMeal[];
   totals: Totals;

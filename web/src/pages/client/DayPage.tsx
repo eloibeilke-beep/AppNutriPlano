@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   CalendarDays,
   ChevronLeft,
@@ -11,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useLoader } from '../../lib/hooks';
+import { useToast } from '../../context/ToastContext';
 import {
   addDaysISO,
   formatDateMedium,
@@ -26,11 +29,25 @@ import {
   weekdayFromISO,
   type PeriodName,
 } from '../../lib/format';
-import type { Plan, PlanMeal } from '../../types';
+import type { Plan, PlanMeal, PlanOption, SlotKey } from '../../types';
 import { MealBubble, PERIOD_STYLES } from '../../components/MealIcon';
+import { MealOptionPicker } from '../../components/MealOptionPicker';
+import { WeekToggle } from '../../components/WeekToggle';
 import { EmptyState, ErrorState, PageLoader } from '../../components/ui';
 
-function MealDetailCard({ meal }: { meal: PlanMeal }) {
+function MealDetailCard({
+  meal,
+  options,
+  weekIndex,
+  choosing,
+  onChooseOption,
+}: {
+  meal: PlanMeal;
+  options: PlanOption[];
+  weekIndex: 0 | 1;
+  choosing: boolean;
+  onChooseOption: (optionId: number) => void;
+}) {
   return (
     <article className="card overflow-hidden">
       <div className="flex items-start gap-3 border-b border-line/70 px-4 py-4 sm:px-5">
@@ -41,6 +58,11 @@ function MealDetailCard({ meal }: { meal: PlanMeal }) {
             <span className="rounded-full bg-black/[0.04] px-2.5 py-0.5 text-[11px] font-bold tabular-nums text-muted">
               {meal.time}
             </span>
+            {meal.hasOptions && (
+              <span className="chip bg-brand-50 px-2 py-0.5 text-[10px] text-brand-800">
+                Opção escolhida
+              </span>
+            )}
           </div>
           <p className="mt-1 text-xs text-muted">
             {meal.items.length} {meal.items.length === 1 ? 'alimento' : 'alimentos'} · {num(meal.totals.kcal, 0)} kcal ·
@@ -48,6 +70,19 @@ function MealDetailCard({ meal }: { meal: PlanMeal }) {
           </p>
         </div>
       </div>
+
+      {meal.hasOptions && options.length > 0 && (
+        <div className="border-b border-line/70 px-4 py-3.5 sm:px-5">
+          <MealOptionPicker
+            options={options}
+            selectedId={meal.optionId}
+            onSelect={onChooseOption}
+            pending={choosing}
+            disabled={choosing}
+            weekIndex={weekIndex}
+          />
+        </div>
+      )}
 
       <div className="px-4 py-4 sm:px-5">
         {meal.items.length === 0 ? (
@@ -104,13 +139,18 @@ function MealDetailCard({ meal }: { meal: PlanMeal }) {
 }
 
 export function DayPage() {
+  const { toast } = useToast();
   const { weekday: weekdayParam } = useParams<{ weekday: string }>();
   const weekday = Number(weekdayParam);
   const valid = Number.isInteger(weekday) && weekday >= 0 && weekday <= 6;
+  const [viewWeek, setViewWeek] = useState<0 | 1 | null>(null);
+  const [choosing, setChoosing] = useState<string | null>(null);
+  const [swapping, setSwapping] = useState(false);
 
-  const { data, loading, error, reload } = useLoader(
-    (signal) => api<{ plan: Plan | null }>('/api/me/plan', { signal }),
-    [],
+  const { data, loading, error, reload, setData } = useLoader(
+    (signal) =>
+      api<{ plan: Plan | null }>(`/api/me/plan${viewWeek != null ? `?week=${viewWeek}` : ''}`, { signal }),
+    [viewWeek],
   );
 
   if (loading && !data) return <PageLoader label="Carregando refeições…" />;
@@ -144,6 +184,40 @@ export function DayPage() {
     );
   }
 
+  const chooseOption = async (slot: SlotKey, optionId: number) => {
+    if (choosing) return;
+    setChoosing(`${weekday}:${slot}`);
+    try {
+      const result = await api<{ plan: Plan }>('/api/me/choices', {
+        method: 'POST',
+        body: { weekday, slot, week: plan.weekIndex, optionId, viewWeek: plan.weekIndex },
+      });
+      setData((current) => (current ? { ...current, plan: result.plan } : current));
+      toast('Opção salva para este dia.');
+    } catch (err) {
+      toast((err as Error).message || 'Não foi possível salvar a opção.', 'error');
+    } finally {
+      setChoosing(null);
+    }
+  };
+
+  const swapWeeks = async () => {
+    if (swapping) return;
+    setSwapping(true);
+    try {
+      const result = await api<{ plan: Plan }>('/api/me/choices/swap', {
+        method: 'POST',
+        body: { viewWeek: plan.weekIndex },
+      });
+      setData((current) => (current ? { ...current, plan: result.plan } : current));
+      toast('Escolhas invertidas entre a Semana A e a Semana B.');
+    } catch (err) {
+      toast((err as Error).message || 'Não foi possível inverter as semanas.', 'error');
+    } finally {
+      setSwapping(false);
+    }
+  };
+
   const today = todayISO();
   const todayWeekday = weekdayFromISO(today);
   const weekStart = startOfWeekISO(today);
@@ -152,6 +226,7 @@ export function DayPage() {
   const day = plan.week[weekday];
   const prevWeekday = (weekday + 6) % 7;
   const nextWeekday = (weekday + 1) % 7;
+  const currentWeek = plan.currentWeek ?? plan.weekIndex;
 
   const grouped = PERIOD_ORDER.map((period) => ({
     period,
@@ -183,6 +258,12 @@ export function DayPage() {
               {isToday && (
                 <span className="rounded-full bg-accent-500 px-3 py-1 text-[10.5px] font-bold uppercase tracking-[0.12em] text-white">
                   Hoje
+                </span>
+              )}
+              {plan.hasOptions && (
+                <span className="rounded-full bg-white/10 px-3 py-1 text-[10.5px] font-bold uppercase tracking-[0.12em] text-white/85">
+                  Semana {plan.weekIndex === 1 ? 'B' : 'A'}
+                  {plan.weekIndex === currentWeek ? ' · atual' : ''}
                 </span>
               )}
             </div>
@@ -240,6 +321,30 @@ export function DayPage() {
         )}
       </section>
 
+      {plan.hasOptions && (
+        <section className="card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-brand-50 text-brand-700">
+              <ArrowLeftRight className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-ink">Opções e semanas</h2>
+              <p className="mt-0.5 max-w-xl text-xs leading-relaxed text-muted">
+                Escolha a opção de cada refeição para {WEEKDAYS_FULL[weekday].toLowerCase()} nesta semana. O cardápio
+                alterna automaticamente entre Semana A e B a cada 7 dias, e você pode inverter as escolhas quando quiser.
+              </p>
+            </div>
+          </div>
+          <WeekToggle
+            weekIndex={plan.weekIndex}
+            currentWeek={currentWeek}
+            onChangeWeek={(next) => setViewWeek(next)}
+            onSwap={() => void swapWeeks()}
+            swapping={swapping}
+          />
+        </section>
+      )}
+
       {/* Refeições por período */}
       {day.meals.length === 0 ? (
         <EmptyState
@@ -284,9 +389,20 @@ export function DayPage() {
                 </div>
 
                 <div className="mt-3 space-y-3">
-                  {group.meals.map((meal) => (
-                    <MealDetailCard key={meal.id} meal={meal} />
-                  ))}
+                  {group.meals.map((meal) => {
+                    const slotOptions = plan.optionsBySlot?.[meal.slot] ?? [];
+                    const key = `${weekday}:${meal.slot}`;
+                    return (
+                      <MealDetailCard
+                        key={meal.id}
+                        meal={meal}
+                        options={slotOptions}
+                        weekIndex={plan.weekIndex}
+                        choosing={choosing === key}
+                        onChooseOption={(optionId) => void chooseOption(meal.slot, optionId)}
+                      />
+                    );
+                  })}
                 </div>
               </section>
             );

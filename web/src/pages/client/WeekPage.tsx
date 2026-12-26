@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  ArrowLeftRight,
   ArrowRight,
   CalendarDays,
   ChevronRight,
@@ -11,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useLoader } from '../../lib/hooks';
+import { useToast } from '../../context/ToastContext';
 import {
   addDaysISO,
   formatDateMedium,
@@ -23,12 +26,17 @@ import {
 } from '../../lib/format';
 import type { Plan } from '../../types';
 import { MealBubble } from '../../components/MealIcon';
+import { WeekToggle } from '../../components/WeekToggle';
 import { EmptyState, ErrorState, PageLoader } from '../../components/ui';
 
 export function WeekPage() {
-  const { data, loading, error, reload } = useLoader(
-    (signal) => api<{ plan: Plan | null }>('/api/me/plan', { signal }),
-    [],
+  const { toast } = useToast();
+  const [week, setWeek] = useState<0 | 1 | null>(null);
+  const [swapping, setSwapping] = useState(false);
+
+  const { data, loading, error, reload, setData } = useLoader(
+    (signal) => api<{ plan: Plan | null }>(`/api/me/plan${week != null ? `?week=${week}` : ''}`, { signal }),
+    [week],
   );
 
   if (loading && !data) return <PageLoader label="Carregando seu cardápio…" />;
@@ -64,6 +72,24 @@ export function WeekPage() {
   const todayWeekday = weekdayFromISO(today);
   const weekStart = startOfWeekISO(today);
   const configuredDays = plan.week.filter((day) => day.meals.length > 0).length;
+  const currentWeek = plan.currentWeek ?? plan.weekIndex;
+
+  const swapWeeks = async () => {
+    if (swapping) return;
+    setSwapping(true);
+    try {
+      const result = await api<{ plan: Plan }>('/api/me/choices/swap', {
+        method: 'POST',
+        body: { viewWeek: plan.weekIndex },
+      });
+      setData((current) => (current ? { ...current, plan: result.plan } : current));
+      toast('Escolhas invertidas entre a Semana A e a Semana B.');
+    } catch (err) {
+      toast((err as Error).message || 'Não foi possível inverter as semanas.', 'error');
+    } finally {
+      setSwapping(false);
+    }
+  };
 
   return (
     <div className="page-enter space-y-5">
@@ -73,9 +99,17 @@ export function WeekPage() {
         <div className="pointer-events-none absolute -right-16 -top-20 h-60 w-60 rounded-full bg-accent-500/25 blur-[80px]" />
 
         <div className="relative">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-white/80">
-            <UtensilsCrossed className="h-3 w-3 text-accent-300" /> Seu cardápio da semana
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-white/80">
+              <UtensilsCrossed className="h-3 w-3 text-accent-300" /> Seu cardápio da semana
+            </span>
+            {plan.hasOptions && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-500/90 px-3 py-1 text-[10.5px] font-bold uppercase tracking-[0.12em] text-white">
+                Semana {plan.weekIndex === 1 ? 'B' : 'A'}
+                {plan.weekIndex === currentWeek ? ' · atual' : ''}
+              </span>
+            )}
+          </div>
           <h1 className="mt-3 font-display text-[30px] font-semibold leading-[1.05] tracking-[-0.03em] sm:text-[38px]">
             {plan.name}
           </h1>
@@ -116,6 +150,30 @@ export function WeekPage() {
           </div>
         </div>
       </section>
+
+      {plan.hasOptions && (
+        <section className="card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-brand-50 text-brand-700">
+              <ArrowLeftRight className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-ink">Semana A e Semana B</h2>
+              <p className="mt-0.5 max-w-xl text-xs leading-relaxed text-muted">
+                O cardápio alterna automaticamente entre A e B a cada 7 dias. Toque em um dia para escolher as opções de
+                cada refeição ou use o botão para inverter as escolhas entre as semanas.
+              </p>
+            </div>
+          </div>
+          <WeekToggle
+            weekIndex={plan.weekIndex}
+            currentWeek={currentWeek}
+            onChangeWeek={(next) => setWeek(next)}
+            onSwap={() => void swapWeeks()}
+            swapping={swapping}
+          />
+        </section>
+      )}
 
       {plan.notes && (
         <section className="card flex items-start gap-3 border-accent-200/70 bg-accent-50/60 p-4 sm:p-5">

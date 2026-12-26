@@ -106,6 +106,39 @@ db.exec(`
     sort_order INTEGER NOT NULL DEFAULT 0
   );
 
+  -- Opções que a nutricionista define por horário de refeição (ex.: café da manhã).
+  -- O paciente escolhe uma opção por dia da semana, alternando entre Semana A e B.
+  CREATE TABLE IF NOT EXISTS plan_meal_options (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    slot TEXT NOT NULL,
+    title TEXT NOT NULL,
+    time TEXT,
+    guidance TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS plan_meal_option_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    option_id INTEGER NOT NULL REFERENCES plan_meal_options(id) ON DELETE CASCADE,
+    food_id INTEGER NOT NULL REFERENCES foods(id) ON DELETE RESTRICT,
+    amount_g REAL NOT NULL CHECK (amount_g > 0),
+    note TEXT,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS plan_meal_choices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    weekday INTEGER NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+    slot TEXT NOT NULL,
+    week INTEGER NOT NULL DEFAULT 0 CHECK (week IN (0, 1)),
+    option_id INTEGER NOT NULL REFERENCES plan_meal_options(id) ON DELETE CASCADE,
+    updated_at TEXT NOT NULL,
+    UNIQUE (plan_id, weekday, slot, week)
+  );
+
   CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
@@ -139,6 +172,9 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_plans_client ON plans(client_id);
   CREATE INDEX IF NOT EXISTS idx_plan_meals_plan ON plan_meals(plan_id, weekday);
   CREATE INDEX IF NOT EXISTS idx_plan_items_meal ON plan_meal_items(meal_id);
+  CREATE INDEX IF NOT EXISTS idx_plan_options_plan ON plan_meal_options(plan_id, slot);
+  CREATE INDEX IF NOT EXISTS idx_plan_option_items_option ON plan_meal_option_items(option_id);
+  CREATE INDEX IF NOT EXISTS idx_plan_choices_plan ON plan_meal_choices(plan_id, weekday, slot);
   CREATE INDEX IF NOT EXISTS idx_messages_client ON messages(client_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_completions_client_date ON meal_completions(client_id, date);
   CREATE INDEX IF NOT EXISTS idx_weights_client_date ON weight_logs(client_id, date);

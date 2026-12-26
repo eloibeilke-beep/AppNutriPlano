@@ -111,6 +111,83 @@ function loadItem(req, res, next) {
   return next();
 }
 
+function loadOption(req, res, next) {
+  const optionId = parseId(req.params.optionId);
+  if (!optionId) return res.status(400).json({ error: 'Opção inválida.' });
+  const option = db.prepare('SELECT * FROM plan_meal_options WHERE id = ?').get(optionId);
+  if (!option) return res.status(404).json({ error: 'Opção não encontrada.' });
+  const planRow = getPlanRow(option.plan_id);
+  if (!planRow || !canEditPlan(req.user, planRow)) return res.status(403).json({ error: 'Acesso negado.' });
+  req.option = option;
+  req.planRow = planRow;
+  req.planId = planRow.id;
+  return next();
+}
+
+function loadOptionItem(req, res, next) {
+  const itemId = parseId(req.params.itemId);
+  if (!itemId) return res.status(400).json({ error: 'Item inválido.' });
+  const item = db.prepare('SELECT * FROM plan_meal_option_items WHERE id = ?').get(itemId);
+  if (!item) return res.status(404).json({ error: 'Item não encontrado.' });
+  const option = db.prepare('SELECT * FROM plan_meal_options WHERE id = ?').get(item.option_id);
+  const planRow = option ? getPlanRow(option.plan_id) : null;
+  if (!planRow || !canEditPlan(req.user, planRow)) return res.status(403).json({ error: 'Acesso negado.' });
+  req.optionItem = item;
+  req.option = option;
+  req.planRow = planRow;
+  req.planId = planRow.id;
+  return next();
+}
+
+/**
+ * Garante uma refeição "container" (plan_meals) para cada dia da semana no
+ * horário informado. O id dessa refeição é usado para registrar conclusões do
+ * paciente mesmo quando o conteúdo vem de uma opção escolhida por ele.
+ */
+function ensureSlotContainers(planId, slot) {
+  const meta = SLOT_META[slot];
+  const existing = new Set(
+    db
+      .prepare('SELECT weekday FROM plan_meals WHERE plan_id = ? AND slot = ?')
+      .all(planId, slot)
+      .map((row) => row.weekday),
+  );
+  const insert = db.prepare(
+    `INSERT INTO plan_meals (plan_id, weekday, slot, title, time, guidance, sort_order)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  );
+  for (let weekday = 0; weekday < 7; weekday += 1) {
+    if (existing.has(weekday)) continue;
+    insert.run(planId, weekday, slot, meta.label, meta.defaultTime, '', meta.sort);
+  }
+}
+
+/** Remove containers vazios criados automaticamente quando o slot deixa de ter opções. */
+function removeOrphanOptionContainers(planId, slot) {
+  const remaining = db
+    .prepare('SELECT COUNT(*) AS total FROM plan_meal_options WHERE plan_id = ? AND slot = ?')
+    .get(planId, slot).total;
+  if (remaining > 0) return;
+  const meta = SLOT_META[slot];
+  db.prepare(
+    `DELETE FROM plan_meals
+     WHERE plan_id = ? AND slot = ? AND title = ? AND time = ?
+       AND (guidance IS NULL OR guidance = '')
+       AND NOT EXISTS (SELECT 1 FROM plan_meal_items pmi WHERE pmi.meal_id = plan_meals.id)`,
+  ).run(planId, slot, meta.label, meta.defaultTime);
+}
+
+function slotHasOptions(planId, slot) {
+  return Boolean(
+    db
+      .prepare('SELECT 1 FROM plan_meal_options WHERE plan_id = ? AND slot = ? LIMIT 1')
+      .get(planId, slot),
+  );
+}
+
+const OPTIONS_LOCK_MESSAGE =
+  'Esta refeição tem opções definidas. Edite ou remova as opções para alterar os alimentos dela.';
+
 // ---------- Planos ----------
 
 router.get('/', requireStaff, (req, res) => {
@@ -205,6 +282,11 @@ router.put('/:id', loadEditablePlan, (req, res) => {
     if (newMealsPerDay !== current.mealsPerDay) {
       const allowed = slotsFor(newMealsPerDay);
       const placeholders = allowed.map(() => '?').join(', ');
+      // Slots removidos perdem também as opções e as escolhas dos pacientes.
+      db.prepare(`DELETE FROM plan_meal_options WHERE plan_id = ? AND slot NOT IN (${placeholders})`).run(
+        current.id,
+        ...allowed,
+      );
       const info = db
         .prepare(`DELETE FROM plan_meals WHERE plan_id = ? AND slot NOT IN (${placeholders})`)
         .run(current.id, ...allowed);
@@ -265,6 +347,11 @@ router.post('/:id/meals', loadEditablePlan, (req, res) => {
       error: `O horário "${slotTitle(data.slot)}" não faz parte da configuração de ${req.planRow.mealsPerDay} refeições por dia.`,
     });
   }
+  if (slotHasOptions(req.planId, data.slot)) {
+    return res.status(409).json({
+      error: 'Esta refeição já tem opções definidas. Edite as opções em "Opções do paciente".',
+    });
+  }
   const existing = db
     .prepare('SELECT id FROM plan_meals WHERE plan_id = ? AND weekday = ? AND slot = ?')
     .get(req.planId, data.weekday, data.slot);
@@ -299,6 +386,9 @@ router.put('/meals/:mealId', loadMeal, (req, res) => {
   });
   const data = parseBody(schema, req, res);
   if (!data) return;
+  if (slotHasOptions(req.planId, req.meal.slot)) {
+    return res.status(409).json({ error: OPTIONS_LOCK_MESSAGE });
+  }
   db.prepare('UPDATE plan_meals SET title = ?, time = ?, guidance = ? WHERE id = ?').run(
     data.title ?? req.meal.title,
     data.time ?? req.meal.time,
@@ -309,6 +399,9 @@ router.put('/meals/:mealId', loadMeal, (req, res) => {
 });
 
 router.delete('/meals/:mealId', loadMeal, (req, res) => {
+  if (slotHasOptions(req.planId, req.meal.slot)) {
+    return res.status(409).json({ error: OPTIONS_LOCK_MESSAGE });
+  }
   db.prepare('DELETE FROM plan_meals WHERE id = ?').run(req.meal.id);
   res.json({ plan: touchPlan(req.planId) });
 });
@@ -326,6 +419,9 @@ router.post('/meals/:mealId/items', loadMeal, (req, res) => {
   });
   const data = parseBody(schema, req, res);
   if (!data) return;
+  if (slotHasOptions(req.planId, req.meal.slot)) {
+    return res.status(409).json({ error: OPTIONS_LOCK_MESSAGE });
+  }
   const food = getFoodRow(data.foodId);
   if (!food) return res.status(404).json({ error: 'Alimento não encontrado.' });
 
@@ -348,6 +444,9 @@ router.put('/items/:itemId', loadItem, (req, res) => {
   });
   const data = parseBody(schema, req, res);
   if (!data) return;
+  if (slotHasOptions(req.planId, req.meal.slot)) {
+    return res.status(409).json({ error: OPTIONS_LOCK_MESSAGE });
+  }
   db.prepare('UPDATE plan_meal_items SET amount_g = ?, note = ? WHERE id = ?').run(
     data.amountG,
     data.note ?? req.item.note ?? '',
@@ -357,7 +456,157 @@ router.put('/items/:itemId', loadItem, (req, res) => {
 });
 
 router.delete('/items/:itemId', loadItem, (req, res) => {
+  if (slotHasOptions(req.planId, req.meal.slot)) {
+    return res.status(409).json({ error: OPTIONS_LOCK_MESSAGE });
+  }
   db.prepare('DELETE FROM plan_meal_items WHERE id = ?').run(req.item.id);
+  res.json({ plan: touchPlan(req.planId) });
+});
+
+// ---------- Opções de refeição (a nutricionista define; o paciente escolhe) ----------
+
+const MAX_OPTIONS_PER_SLOT = 12;
+
+function optionDuplicate(planId, slot, title, ignoreId = null) {
+  const row = db
+    .prepare(
+      `SELECT id FROM plan_meal_options
+       WHERE plan_id = ? AND slot = ? AND lower(title) = lower(?) AND id != ?`,
+    )
+    .get(planId, slot, title, ignoreId ?? -1);
+  return Boolean(row);
+}
+
+router.post('/:id/options', loadEditablePlan, (req, res) => {
+  const schema = z.object({
+    slot: z.enum(SLOT_KEYS, { message: 'Horário de refeição inválido.' }),
+    title: z.string().trim().min(1, 'Informe um nome para a opção.').max(80),
+    time: z.string().regex(TIME_RE, 'Horário inválido. Use HH:MM.').optional(),
+    guidance: optionalText(500).optional(),
+  });
+  const data = parseBody(schema, req, res);
+  if (!data) return;
+
+  const allowed = slotsFor(req.planRow.mealsPerDay);
+  if (!allowed.includes(data.slot)) {
+    return res.status(400).json({
+      error: `O horário "${slotTitle(data.slot)}" não faz parte da configuração de ${req.planRow.mealsPerDay} refeições por dia.`,
+    });
+  }
+  const count = db
+    .prepare('SELECT COUNT(*) AS total FROM plan_meal_options WHERE plan_id = ? AND slot = ?')
+    .get(req.planId, data.slot).total;
+  if (count >= MAX_OPTIONS_PER_SLOT) {
+    return res.status(409).json({ error: `Cada refeição pode ter até ${MAX_OPTIONS_PER_SLOT} opções.` });
+  }
+  if (optionDuplicate(req.planId, data.slot, data.title)) {
+    return res.status(409).json({ error: 'Já existe uma opção com este nome nesta refeição.' });
+  }
+
+  const meta = SLOT_META[data.slot];
+  const optionId = db.transaction(() => {
+    ensureSlotContainers(req.planId, data.slot);
+    const maxOrder = db
+      .prepare('SELECT COALESCE(MAX(sort_order), 0) AS maxOrder FROM plan_meal_options WHERE plan_id = ? AND slot = ?')
+      .get(req.planId, data.slot).maxOrder;
+    const result = db
+      .prepare(
+        `INSERT INTO plan_meal_options (plan_id, slot, title, time, guidance, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        req.planId,
+        data.slot,
+        data.title,
+        data.time || meta.defaultTime,
+        data.guidance || '',
+        maxOrder + 1,
+      );
+    return Number(result.lastInsertRowid);
+  })();
+
+  res.status(201).json({ plan: touchPlan(req.planId), optionId });
+});
+
+router.put('/options/:optionId', loadOption, (req, res) => {
+  const schema = z.object({
+    title: z.string().trim().min(1, 'Informe um nome para a opção.').max(80).optional(),
+    time: z.string().regex(TIME_RE, 'Horário inválido. Use HH:MM.').optional(),
+    guidance: optionalText(500).optional(),
+  });
+  const data = parseBody(schema, req, res);
+  if (!data) return;
+
+  const title = data.title ?? req.option.title;
+  if (data.title && optionDuplicate(req.planId, req.option.slot, title, req.option.id)) {
+    return res.status(409).json({ error: 'Já existe uma opção com este nome nesta refeição.' });
+  }
+  const meta = SLOT_META[req.option.slot];
+  db.prepare('UPDATE plan_meal_options SET title = ?, time = ?, guidance = ? WHERE id = ?').run(
+    title,
+    data.time ?? req.option.time ?? meta?.defaultTime ?? '12:00',
+    data.guidance ?? req.option.guidance ?? '',
+    req.option.id,
+  );
+  res.json({ plan: touchPlan(req.planId) });
+});
+
+router.delete('/options/:optionId', loadOption, (req, res) => {
+  const { planId } = req;
+  const slot = req.option.slot;
+  db.transaction(() => {
+    db.prepare('DELETE FROM plan_meal_options WHERE id = ?').run(req.option.id);
+    removeOrphanOptionContainers(planId, slot);
+  })();
+  res.json({ plan: touchPlan(planId) });
+});
+
+// ---------- Itens de uma opção ----------
+
+router.post('/options/:optionId/items', loadOption, (req, res) => {
+  const schema = z.object({
+    foodId: z.coerce.number().int('Alimento inválido.').positive('Selecione um alimento.'),
+    amountG: z.coerce
+      .number({ message: 'Quantidade inválida.' })
+      .min(1, 'A quantidade mínima é 1 g/ml.')
+      .max(5000, 'A quantidade máxima é 5.000 g/ml.'),
+    note: optionalText(200),
+  });
+  const data = parseBody(schema, req, res);
+  if (!data) return;
+  const food = getFoodRow(data.foodId);
+  if (!food) return res.status(404).json({ error: 'Alimento não encontrado.' });
+
+  const maxOrder = db
+    .prepare('SELECT COALESCE(MAX(sort_order), 0) AS maxOrder FROM plan_meal_option_items WHERE option_id = ?')
+    .get(req.option.id).maxOrder;
+  db.prepare(
+    `INSERT INTO plan_meal_option_items (option_id, food_id, amount_g, note, sort_order)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(req.option.id, data.foodId, data.amountG, data.note, maxOrder + 1);
+  res.status(201).json({ plan: touchPlan(req.planId), optionId: req.option.id });
+});
+
+router.put('/option-items/:itemId', loadOptionItem, (req, res) => {
+  const schema = z.object({
+    amountG: z.coerce
+      .number({ message: 'Quantidade inválida.' })
+      .min(1, 'A quantidade mínima é 1 g/ml.')
+      .max(5000, 'A quantidade máxima é 5.000 g/ml.'),
+    note: optionalText(200).optional(),
+  });
+  const data = parseBody(schema, req, res);
+  if (!data) return;
+  db.prepare('UPDATE plan_meal_option_items SET amount_g = ?, note = ? WHERE id = ?').run(
+    data.amountG,
+    data.note ?? req.optionItem.note ?? '',
+    req.optionItem.id,
+  );
+  res.json({ plan: touchPlan(req.planId) });
+});
+
+router.delete('/option-items/:itemId', loadOptionItem, (req, res) => {
+  db.prepare('DELETE FROM plan_meal_option_items WHERE id = ?').run(req.optionItem.id);
   res.json({ plan: touchPlan(req.planId) });
 });
 

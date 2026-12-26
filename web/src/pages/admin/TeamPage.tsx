@@ -575,7 +575,8 @@ export function TeamPage() {
 
       <p className="rounded-2xl border border-black/[0.04] bg-white/60 px-4 py-3 text-[11.5px] leading-relaxed text-muted">
         Contas de nutricionista só podem ser excluídas enquanto não tiverem pacientes ou cardápios vinculados. Para
-        remover uma conta em uso, exclua ou transfira os pacientes antes.
+        remover uma conta em uso, abra o prontuário de cada paciente em Pacientes e use “Transferir paciente” para
+        outra nutricionista antes.
       </p>
 
       <CreateStaffModal open={createOpen} onClose={() => setCreateOpen(false)} onCreated={() => reload()} />

@@ -133,7 +133,12 @@ router.delete('/:id', requireStaff, (req, res) => {
   if (!foodId) return res.status(400).json({ error: 'Alimento inválido.' });
   if (!getFoodRow(foodId)) return res.status(404).json({ error: 'Alimento não encontrado.' });
 
-  const inUse = db.prepare('SELECT COUNT(*) AS total FROM plan_meal_items WHERE food_id = ?').get(foodId);
+  const inUse = db
+    .prepare(
+      `SELECT (SELECT COUNT(*) FROM plan_meal_items WHERE food_id = ?) +
+              (SELECT COUNT(*) FROM plan_meal_option_items WHERE food_id = ?) AS total`,
+    )
+    .get(foodId, foodId);
   if (inUse.total > 0) {
     return res.status(409).json({
       error: 'Este alimento está em uso em cardápios e não pode ser excluído. Edite-o ou remova-o dos cardápios primeiro.',

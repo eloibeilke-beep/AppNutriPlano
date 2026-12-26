@@ -77,6 +77,8 @@ const FOODS = [
   ['Azeite de oliva extravirgem', 'Gorduras e oleaginosas', 'ml', null, 1.0, 1.0, 884, 0.0, 0.0, 100.0, 0.0, 59.9, 0, 'Use em finalização ou refogados leves.'],
   ['Pasta de amendoim integral', 'Gorduras e oleaginosas', 'g', null, 1.0, 1.0, 588, 25.0, 20.0, 50.0, 8.0, 39.9, 0, 'Pronta para consumo.'],
   ['Castanha-do-pará', 'Gorduras e oleaginosas', 'g', null, 1.0, 1.0, 656, 14.0, 12.0, 66.0, 7.5, 69.9, 0, 'Pronta para consumo.'],
+  ['Mel de abelha', 'Outros', 'g', null, 1.0, 1.0, 304, 0.3, 82.4, 0.0, 0.2, 39.9, 0, 'Pronto para consumo.'],
+  ['Café preto (infusão)', 'Bebidas', 'ml', null, 1.0, 1.0, 3, 0.2, 0.0, 0.0, 0.0, 29.9, 0, 'Infusão sem açúcar.'],
 ];
 
 // ---------------------------------------------------------------------------
@@ -320,6 +322,40 @@ const CLIENT_SEEDS = [
       mealsPerDay: 5,
       notes: 'Plano focado em emagrecimento sustentável, com refeições simples e horários regulares. Reavaliar em 8 semanas.',
       days: ANA_DAYS,
+      options: {
+        breakfast: [
+          {
+            title: 'Pão com ovo',
+            time: '07:30',
+            guidance: 'Opção proteica para começar o dia. Se quiser, troque o mamão por outra fruta de mesma porção.',
+            items: [
+              ['Pão de forma integral', 50],
+              ['Ovo de galinha cozido', 100],
+              ['Mamão papaia', 100],
+              ['Café preto (infusão)', 150],
+            ],
+          },
+          {
+            title: 'Pão com mel e café preto',
+            time: '07:30',
+            guidance: 'Opção mais leve e doce. Use o mel em porção moderada e mantenha a fruta.',
+            items: [
+              ['Pão de forma integral', 50],
+              ['Mel de abelha', 20],
+              ['Mamão papaia', 100],
+              ['Café preto (infusão)', 150],
+            ],
+          },
+        ],
+      },
+      choices: {
+        // Semana A: seg = pão com ovo, ter = pão com mel, alternando até domingo.
+        // Semana B: escolhas invertidas em relação à Semana A.
+        breakfast: [
+          [0, 1, 0, 1, 0, 1, 0],
+          [1, 0, 1, 0, 1, 0, 1],
+        ],
+      },
     },
     adherence: [0.9, 1.0, 0.8, 1.0, 0.9, 0.8, 0.6],
   },
@@ -452,6 +488,9 @@ function clearAll() {
     'meal_completions',
     'messages',
     'weight_logs',
+    'plan_meal_choices',
+    'plan_meal_option_items',
+    'plan_meal_options',
     'plan_meal_items',
     'plan_meals',
     'plans',
@@ -599,6 +638,71 @@ function seedDatabase() {
         });
       }
     });
+
+    // Opções por refeição e escolhas de exemplo do paciente (Semana A / Semana B).
+    if (planSeed.options) {
+      const findContainer = db.prepare(
+        'SELECT id FROM plan_meals WHERE plan_id = ? AND weekday = ? AND slot = ?',
+      );
+      const insertContainer = db.prepare(
+        `INSERT INTO plan_meals (plan_id, weekday, slot, title, time, guidance, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const insertOption = db.prepare(
+        `INSERT INTO plan_meal_options (plan_id, slot, title, time, guidance, sort_order)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      );
+      const insertOptionItem = db.prepare(
+        `INSERT INTO plan_meal_option_items (option_id, food_id, amount_g, note, sort_order)
+         VALUES (?, ?, ?, ?, ?)`,
+      );
+      const insertChoice = db.prepare(
+        `INSERT INTO plan_meal_choices (plan_id, client_id, weekday, slot, week, option_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const optionIdsBySlot = new Map();
+
+      for (const [slot, optionDefs] of Object.entries(planSeed.options)) {
+        const meta = SLOT_META[slot];
+        if (!meta) continue;
+        for (let weekday = 0; weekday < 7; weekday += 1) {
+          if (!findContainer.get(planId, weekday, slot)) {
+            insertContainer.run(planId, weekday, slot, meta.label, meta.defaultTime, '', meta.sort);
+          }
+        }
+        const ids = [];
+        optionDefs.forEach((optionDef, index) => {
+          const optionResult = insertOption.run(
+            planId,
+            slot,
+            optionDef.title,
+            optionDef.time || meta.defaultTime,
+            optionDef.guidance || '',
+            index,
+          );
+          const optionId = Number(optionResult.lastInsertRowid);
+          ids.push(optionId);
+          optionDef.items.forEach(([foodName, amountG], itemIndex) => {
+            const foodId = foodIds.get(foodName);
+            if (!foodId) throw new Error(`Alimento não encontrado no seed: ${foodName}`);
+            insertOptionItem.run(optionId, foodId, amountG, '', itemIndex);
+          });
+        });
+        optionIdsBySlot.set(slot, ids);
+      }
+
+      for (const [slot, weeks] of Object.entries(planSeed.choices || {})) {
+        const ids = optionIdsBySlot.get(slot);
+        if (!ids) continue;
+        weeks.forEach((weekdayChoices, week) => {
+          weekdayChoices.forEach((optionIndex, weekday) => {
+            const optionId = ids[optionIndex];
+            if (optionId == null) return;
+            insertChoice.run(planId, clientId, weekday, slot, week, optionId, now);
+          });
+        });
+      }
+    }
   }
 
   // Mensagens / orientações

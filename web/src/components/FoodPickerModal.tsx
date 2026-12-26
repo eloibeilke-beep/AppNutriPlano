@@ -25,6 +25,7 @@ interface FoodPickerModalProps {
   onClose: () => void;
   onAdd: (foodId: number, amountG: number) => Promise<void>;
   mealLabel?: string;
+  successTarget?: string;
 }
 
 const QUICK_AMOUNTS = [50, 100, 150, 200];
@@ -36,7 +37,15 @@ function normalize(value: string): string {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
-function FoodPickerBody({ onClose, onAdd }: { onClose: () => void; onAdd: (foodId: number, amountG: number) => Promise<void> }) {
+function FoodPickerBody({
+  onClose,
+  onAdd,
+  successTarget = 'à refeição',
+}: {
+  onClose: () => void;
+  onAdd: (foodId: number, amountG: number) => Promise<void>;
+  successTarget?: string;
+}) {
   const { toast } = useToast();
   const { data, loading, error, reload } = useLoader(
     (signal) => api<{ foods: Food[] }>('/api/foods', { signal }),
@@ -88,7 +97,7 @@ function FoodPickerBody({ onClose, onAdd }: { onClose: () => void; onAdd: (foodI
     setFormError(null);
     try {
       await onAdd(selected.id, Math.round(amountNumber * 10) / 10);
-      toast(`"${selected.name}" adicionado à refeição.`);
+      toast(`"${selected.name}" adicionado ${successTarget}.`);
       onClose();
     } catch (err) {
       setFormError((err as Error).message || 'Não foi possível adicionar o alimento.');
@@ -335,7 +344,7 @@ function FoodPickerBody({ onClose, onAdd }: { onClose: () => void; onAdd: (foodI
               className="btn btn-primary btn-lg mt-4 w-full"
             >
               {saving ? <Spinner className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-              Adicionar à refeição
+              Adicionar {successTarget}
             </button>
           </div>
         )}
@@ -344,7 +353,7 @@ function FoodPickerBody({ onClose, onAdd }: { onClose: () => void; onAdd: (foodI
   );
 }
 
-export function FoodPickerModal({ open, onClose, onAdd, mealLabel }: FoodPickerModalProps) {
+export function FoodPickerModal({ open, onClose, onAdd, mealLabel, successTarget }: FoodPickerModalProps) {
   return (
     <Modal
       open={open}
@@ -353,7 +362,7 @@ export function FoodPickerModal({ open, onClose, onAdd, mealLabel }: FoodPickerM
       title={mealLabel ? `Adicionar alimento · ${mealLabel}` : 'Adicionar alimento'}
       subtitle="Escolha o alimento e informe a porção pronta (a que vai para o prato). O cálculo de compras usa os fatores de cocção e correção automaticamente."
     >
-      <FoodPickerBody onClose={onClose} onAdd={onAdd} />
+      <FoodPickerBody onClose={onClose} onAdd={onAdd} successTarget={successTarget} />
     </Modal>
   );
 }

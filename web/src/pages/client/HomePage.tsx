@@ -26,22 +26,31 @@ import {
   num,
   pct,
 } from '../../lib/format';
-import type { PlanMeal, TodayData } from '../../types';
+import type { PlanMeal, PlanOption, SlotKey, TodayData } from '../../types';
 import { useToast } from '../../context/ToastContext';
 import { Avatar } from '../../components/Avatar';
 import { MealBubble } from '../../components/MealIcon';
+import { MealOptionPicker } from '../../components/MealOptionPicker';
 import { ErrorState, PageLoader, ProgressBar, ProgressRing, Spinner } from '../../components/ui';
 
 function MealTodayCard({
   meal,
   expanded,
   pending,
+  options,
+  weekIndex,
+  choosing,
+  onChooseOption,
   onToggleExpand,
   onToggleComplete,
 }: {
   meal: PlanMeal;
   expanded: boolean;
   pending: boolean;
+  options: PlanOption[];
+  weekIndex: 0 | 1;
+  choosing: boolean;
+  onChooseOption: (optionId: number) => void;
   onToggleExpand: () => void;
   onToggleComplete: () => void;
 }) {
@@ -99,6 +108,20 @@ function MealTodayCard({
           </span>
         </button>
       </div>
+
+      {meal.hasOptions && options.length > 0 && (
+        <div className="border-t border-line/70 px-3.5 py-3.5 sm:px-4">
+          <MealOptionPicker
+            options={options}
+            selectedId={meal.optionId}
+            onSelect={onChooseOption}
+            pending={choosing}
+            disabled={choosing}
+            weekIndex={weekIndex}
+            title="Escolha a opção de hoje"
+          />
+        </div>
+      )}
 
       {expanded && (
         <div className="fade-enter border-t border-line/70 px-3.5 pb-4 pt-3.5 sm:px-4">
@@ -167,6 +190,7 @@ export function HomePage() {
   );
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
   const [pendingIds, setPendingIds] = useState<Set<number>>(() => new Set());
+  const [choosingSlot, setChoosingSlot] = useState<SlotKey | null>(null);
   const [didAutoExpand, setDidAutoExpand] = useState(false);
 
   // Abre automaticamente a primeira refeição ainda não concluída.
@@ -236,6 +260,31 @@ export function HomePage() {
     }
   };
 
+  const chooseOption = async (slot: SlotKey, optionId: number) => {
+    if (!data?.plan || choosingSlot) return;
+    setChoosingSlot(slot);
+    try {
+      const week = data.plan.currentWeek ?? data.plan.weekIndex;
+      await api('/api/me/choices', {
+        method: 'POST',
+        body: {
+          weekday: data.weekday,
+          slot,
+          week,
+          optionId,
+          viewWeek: week,
+        },
+      });
+      const next = await api<TodayData>(`/api/me/today?date=${encodeURIComponent(data.date)}`);
+      setData(next);
+      toast('Opção salva para o dia de hoje.');
+    } catch (err) {
+      toast((err as Error).message || 'Não foi possível salvar a opção.', 'error');
+    } finally {
+      setChoosingSlot(null);
+    }
+  };
+
   if (loading && !data) return <PageLoader label="Carregando seu dia…" />;
   if (error && !data) return <ErrorState message={error} onRetry={reload} />;
   if (!data) return null;
@@ -284,7 +333,12 @@ export function HomePage() {
               <span className="mt-1 text-[10px] font-bold uppercase tracking-[0.12em] text-white/55">do dia</span>
             </ProgressRing>
             <div className="min-w-0 flex-1">
-              <p className="text-[10.5px] font-bold uppercase tracking-[0.14em] text-accent-300">Plano de hoje</p>
+              <p className="text-[10.5px] font-bold uppercase tracking-[0.14em] text-accent-300">
+                Plano de hoje
+                {plan.hasOptions
+                  ? ` · Semana ${(plan.currentWeek ?? plan.weekIndex) === 1 ? 'B' : 'A'}`
+                  : ''}
+              </p>
               <p className="mt-1 truncate font-display text-[21px] font-semibold leading-tight tracking-[-0.02em] sm:text-[24px]">
                 {plan.name}
               </p>
@@ -504,6 +558,10 @@ export function HomePage() {
                   meal={meal}
                   expanded={expanded.has(meal.id)}
                   pending={pendingIds.has(meal.id)}
+                  options={plan.optionsBySlot?.[meal.slot] ?? []}
+                  weekIndex={plan.currentWeek ?? plan.weekIndex}
+                  choosing={choosingSlot === meal.slot}
+                  onChooseOption={(optionId) => void chooseOption(meal.slot, optionId)}
                   onToggleExpand={() => toggleExpand(meal.id)}
                   onToggleComplete={() => void toggleComplete(meal)}
                 />

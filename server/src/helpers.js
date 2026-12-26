@@ -1,6 +1,12 @@
 import { db, nowISO } from './db.js';
 import { SLOT_META, SLOT_PRESETS } from './mealSlots.js';
-import { addDaysISO, calcPurchaseForFood, formatISODate, parseISODate, round } from './calc.js';
+import {
+  addDaysISO,
+  calcPurchaseForFood,
+  formatISODate,
+  parseISODate,
+  round,
+} from './calc.js';
 
 export const AVATAR_COLORS = ['emerald', 'orange', 'sky', 'violet', 'rose', 'amber', 'teal', 'lime'];
 
@@ -187,12 +193,109 @@ export function emptyTotals() {
   return { kcal: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 };
 }
 
+export function listPlanChoices(planId) {
+  return db
+    .prepare(
+      `SELECT weekday, slot, week, option_id AS optionId
+       FROM plan_meal_choices WHERE plan_id = ?
+       ORDER BY weekday, slot, week`,
+    )
+    .all(planId);
+}
+
+function loadPlanOptions(planId) {
+  const optionRows = db
+    .prepare(
+      `SELECT id, plan_id AS planId, slot, title, time, guidance, sort_order AS sortOrder
+       FROM plan_meal_options WHERE plan_id = ?
+       ORDER BY slot, sort_order, id`,
+    )
+    .all(planId);
+  const bySlot = {};
+  if (optionRows.length === 0) return { options: [], bySlot };
+
+  const itemRows = db
+    .prepare(
+      `SELECT pmoi.id, pmoi.option_id AS optionId, pmoi.food_id AS foodId, pmoi.amount_g AS amountG,
+              pmoi.note, pmoi.sort_order AS sortOrder,
+              f.name, f.category, f.unit, f.unit_weight_g AS unitWeightG,
+              f.cooking_factor AS cookingFactor, f.correction_factor AS correctionFactor,
+              f.kcal, f.protein, f.carbs, f.fat, f.fiber,
+              f.price_per_kg AS pricePerKg, f.price_per_unit AS pricePerUnit, f.notes AS foodNotes
+       FROM plan_meal_option_items pmoi
+       JOIN plan_meal_options pmo ON pmo.id = pmoi.option_id
+       JOIN foods f ON f.id = pmoi.food_id
+       WHERE pmo.plan_id = ?
+       ORDER BY pmoi.sort_order, pmoi.id`,
+    )
+    .all(planId);
+
+  const itemsByOption = new Map();
+  for (const itemRow of itemRows) {
+    const food = {
+      id: itemRow.foodId,
+      name: itemRow.name,
+      category: itemRow.category,
+      unit: itemRow.unit,
+      unitWeightG: itemRow.unitWeightG,
+      cookingFactor: itemRow.cookingFactor,
+      correctionFactor: itemRow.correctionFactor,
+      kcal: itemRow.kcal,
+      protein: itemRow.protein,
+      carbs: itemRow.carbs,
+      fat: itemRow.fat,
+      fiber: itemRow.fiber,
+      pricePerKg: itemRow.pricePerKg,
+      pricePerUnit: itemRow.pricePerUnit,
+      notes: itemRow.foodNotes,
+    };
+    const item = {
+      id: itemRow.id,
+      optionId: itemRow.optionId,
+      foodId: itemRow.foodId,
+      amountG: itemRow.amountG,
+      note: itemRow.note || '',
+      food,
+      purchasePreview: previewPurchase(food, itemRow.amountG),
+    };
+    const list = itemsByOption.get(itemRow.optionId) ?? [];
+    list.push(item);
+    itemsByOption.set(itemRow.optionId, list);
+  }
+
+  const options = optionRows.map((optionRow) => {
+    const items = itemsByOption.get(optionRow.id) ?? [];
+    return {
+      id: optionRow.id,
+      planId: optionRow.planId,
+      slot: optionRow.slot,
+      title: optionRow.title,
+      time: optionRow.time || '',
+      guidance: optionRow.guidance || '',
+      sortOrder: optionRow.sortOrder,
+      items,
+      totals: calcTotals(items),
+    };
+  });
+  for (const option of options) {
+    const list = bySlot[option.slot] ?? [];
+    list.push(option);
+    bySlot[option.slot] = list;
+  }
+  return { options, bySlot };
+}
+
 /**
  * Retorna o cardápio completo (7 dias) com refeições, itens, alimentos e totais.
+ *
+ * Slots que possuem opções definidas pela nutricionista são resolvidos com a
+ * escolha do paciente para a semana solicitada (`week`: 0 = Semana A, 1 = Semana B).
+ * Sem escolha registrada para a semana, vale a primeira opção cadastrada.
  */
-export function hydratePlan(planId) {
+export function hydratePlan(planId, { week: requestedWeek = 0 } = {}) {
   const row = getPlanRow(planId);
   if (!row) return null;
+  const selectedWeek = requestedWeek === 1 ? 1 : 0;
 
   const mealRows = db
     .prepare(
@@ -250,6 +353,16 @@ export function hydratePlan(planId) {
     itemsByMeal.set(itemRow.mealId, list);
   }
 
+  const { options, bySlot: rawOptionsBySlot } = loadPlanOptions(planId);
+  const allowedSlots = SLOT_PRESETS[row.mealsPerDay] ?? SLOT_PRESETS[5];
+  const optionsBySlot = {};
+  for (const slot of allowedSlots) optionsBySlot[slot] = rawOptionsBySlot[slot] ?? [];
+  const choices = listPlanChoices(planId);
+  const choiceMap = new Map();
+  for (const choice of choices) {
+    choiceMap.set(`${choice.weekday}:${choice.slot}:${choice.week}`, choice.optionId);
+  }
+
   const week = Array.from({ length: 7 }, (_, weekday) => ({
     weekday,
     meals: [],
@@ -257,19 +370,46 @@ export function hydratePlan(planId) {
   }));
 
   for (const mealRow of mealRows) {
-    const items = itemsByMeal.get(mealRow.id) ?? [];
-    const meal = {
-      id: mealRow.id,
-      planId,
-      weekday: mealRow.weekday,
-      slot: mealRow.slot,
-      title: mealRow.title,
-      time: mealRow.time,
-      guidance: mealRow.guidance || '',
-      sortOrder: mealRow.sortOrder,
-      items,
-      totals: calcTotals(items),
-    };
+    const slotOptions = optionsBySlot[mealRow.slot] ?? [];
+    let meal;
+    if (slotOptions.length > 0) {
+      const explicitChoice = choiceMap.get(`${mealRow.weekday}:${mealRow.slot}:${selectedWeek}`);
+      const chosenId = explicitChoice ?? slotOptions[0].id;
+      const matchedIndex = slotOptions.findIndex((option) => option.id === chosenId);
+      const optionIndex = matchedIndex >= 0 ? matchedIndex : 0;
+      const option = slotOptions[optionIndex];
+      const meta = SLOT_META[mealRow.slot];
+      meal = {
+        id: mealRow.id,
+        planId,
+        weekday: mealRow.weekday,
+        slot: mealRow.slot,
+        title: option.title,
+        time: option.time || mealRow.time || meta?.defaultTime || '12:00',
+        guidance: option.guidance || mealRow.guidance || '',
+        sortOrder: mealRow.sortOrder,
+        items: option.items,
+        totals: option.totals,
+        hasOptions: true,
+        optionId: option.id,
+        optionTitle: option.title,
+        optionIndex,
+      };
+    } else {
+      const items = itemsByMeal.get(mealRow.id) ?? [];
+      meal = {
+        id: mealRow.id,
+        planId,
+        weekday: mealRow.weekday,
+        slot: mealRow.slot,
+        title: mealRow.title,
+        time: mealRow.time,
+        guidance: mealRow.guidance || '',
+        sortOrder: mealRow.sortOrder,
+        items,
+        totals: calcTotals(items),
+      };
+    }
     week[mealRow.weekday]?.meals.push(meal);
   }
 
@@ -317,6 +457,11 @@ export function hydratePlan(planId) {
     activeDays,
     totalConfiguredMeals,
     slots: SLOT_PRESETS[row.mealsPerDay] ?? SLOT_PRESETS[5],
+    options,
+    optionsBySlot,
+    choices,
+    hasOptions: options.length > 0,
+    weekIndex: selectedWeek,
   };
 }
 
@@ -335,17 +480,31 @@ export function previewPurchase(food, amountG) {
 
 /**
  * Retorna as refeições (com itens/alimentos) de um plano no formato aceito por calcShopping.
+ * Slots com opções são emitidos para a Semana A (`week: 0`) e a Semana B (`week: 1`),
+ * para que a lista de compras acompanhe a alternância semanal.
  */
 export function planMealsForShopping(planId) {
-  const plan = hydratePlan(planId);
+  const plan = hydratePlan(planId, { week: 0 });
   if (!plan) return { plan: null, meals: [] };
+  const planB = plan.hasOptions ? hydratePlan(planId, { week: 1 }) : plan;
   const meals = [];
   for (const day of plan.week) {
+    const dayB = planB.week[day.weekday];
     for (const meal of day.meals) {
-      meals.push({
-        weekday: day.weekday,
-        items: meal.items.map((item) => ({ amountG: item.amountG, food: item.food })),
-      });
+      const items = meal.items.map((item) => ({ amountG: item.amountG, food: item.food }));
+      if (meal.hasOptions) {
+        meals.push({ weekday: day.weekday, week: 0, items });
+        const mealB = dayB?.meals.find((entry) => entry.slot === meal.slot);
+        if (mealB) {
+          meals.push({
+            weekday: day.weekday,
+            week: 1,
+            items: mealB.items.map((item) => ({ amountG: item.amountG, food: item.food })),
+          });
+        }
+      } else {
+        meals.push({ weekday: day.weekday, items });
+      }
     }
   }
   return { plan, meals };

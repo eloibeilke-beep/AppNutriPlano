@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowDownRight,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowUpRight,
   CalendarDays,
   ChevronRight,
@@ -28,10 +29,12 @@ import {
   WEEKDAYS_FULL,
 } from '../../lib/format';
 import type { ClientDetailResponse } from '../../types';
+import { useAuth } from '../../context/AuthContext';
 import { Avatar } from '../../components/Avatar';
 import { ChatPanel } from '../../components/ChatPanel';
 import { ClientFormModal } from '../../components/ClientFormModal';
 import { ShoppingPanel } from '../../components/ShoppingPanel';
+import { TransferClientModal } from '../../components/TransferClientModal';
 import { WeightTracker } from '../../components/WeightTracker';
 import {
   ClientStatusPill,
@@ -55,8 +58,11 @@ export function ClientDetailPage() {
   const { id } = useParams<{ id: string }>();
   const clientId = Number(id);
   const validId = Number.isInteger(clientId) && clientId > 0;
+  const navigate = useNavigate();
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [editOpen, setEditOpen] = useState(false);
+  const [transferOpen, setTransferOpen] = useState(false);
 
   const tabParam = searchParams.get('tab');
   const tab: TabKey = TABS.some((item) => item.key === tabParam) ? (tabParam as TabKey) : 'cardapio';
@@ -521,12 +527,26 @@ export function ClientDetailPage() {
           </div>
 
           {nutritionist && (
-            <div className="card flex items-center gap-3 p-4">
-              <Avatar name={nutritionist.name} color={nutritionist.avatarColor || 'emerald'} size="sm" />
-              <div className="min-w-0">
-                <p className="text-[11px] font-bold uppercase tracking-[0.1em] text-muted">Nutricionista responsável</p>
-                <p className="mt-0.5 truncate text-[13px] font-bold text-ink">{nutritionist.name}</p>
+            <div className="card p-4">
+              <div className="flex items-center gap-3">
+                <Avatar name={nutritionist.name} color={nutritionist.avatarColor || 'emerald'} size="sm" />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-[0.1em] text-muted">
+                    Nutricionista responsável
+                  </p>
+                  <p className="mt-0.5 truncate text-[13px] font-bold text-ink">{nutritionist.name}</p>
+                </div>
               </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm mt-3 w-full"
+                onClick={() => setTransferOpen(true)}
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" /> Transferir paciente
+              </button>
+              <p className="mt-2 text-[11px] leading-snug text-muted">
+                Troca a nutricionista mantendo o mesmo e-mail e todo o histórico de cardápios, pesos e mensagens.
+              </p>
             </div>
           )}
 
@@ -552,6 +572,17 @@ export function ClientDetailPage() {
         client={client}
         onClose={() => setEditOpen(false)}
         onSaved={() => reload()}
+      />
+      <TransferClientModal
+        open={transferOpen}
+        client={client}
+        currentNutritionistId={nutritionist?.id ?? client.nutritionistId}
+        onClose={() => setTransferOpen(false)}
+        onTransferred={() => {
+          setTransferOpen(false);
+          if (user?.role === 'admin') reload();
+          else navigate('/admin/clientes');
+        }}
       />
     </div>
   );

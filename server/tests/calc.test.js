@@ -4,6 +4,7 @@ import {
   calcPurchaseForFood,
   calcShopping,
   countWeekdays,
+  weekParityForDate,
 } from '../src/calc.js';
 import { PERIOD_DAYS, resolvePeriodDays } from '../src/shoppingService.js';
 
@@ -247,6 +248,47 @@ describe('calcShopping', () => {
     expect(() => calcShopping(planMeals, { startDate: '2026-12-23', days: 0 })).toThrow();
     expect(() => calcShopping(planMeals, { startDate: '2026-12-23', days: 367 })).toThrow();
     expect(() => calcShopping(planMeals, { startDate: '2026-12-23', days: 7.5 })).toThrow();
+  });
+
+  it('conta opções da Semana A e da Semana B nas ocorrências certas', () => {
+    const riceA = gramFood({ id: 10, name: 'Arroz da semana A' });
+    const riceB = gramFood({ id: 11, name: 'Arroz da semana B' });
+    const weeklyMeals = [
+      { weekday: 0, week: 0, items: [{ amountG: 100, food: riceA }] },
+      { weekday: 0, week: 1, items: [{ amountG: 50, food: riceB }] },
+    ];
+
+    // 23/12/2026 a 29/12/2026 (7 dias): segunda 28/12 é da Semana A.
+    const weekly = calcShopping(weeklyMeals, {
+      startDate: '2026-12-23',
+      days: 7,
+      anchorDate: '2026-12-23',
+    });
+    expect(weekly.summary.totalMeals).toBe(1);
+    expect(weekly.items.find((item) => item.foodId === 10)?.cookedG).toBe(100);
+    expect(weekly.items.find((item) => item.foodId === 11)).toBeUndefined();
+
+    // 14 dias: segunda 28/12 (Semana A) e segunda 04/01 (Semana B).
+    const biweekly = calcShopping(weeklyMeals, {
+      startDate: '2026-12-23',
+      days: 14,
+      anchorDate: '2026-12-23',
+    });
+    expect(biweekly.summary.totalMeals).toBe(2);
+    expect(biweekly.items.find((item) => item.foodId === 10)?.cookedG).toBe(100);
+    expect(biweekly.items.find((item) => item.foodId === 11)?.cookedG).toBe(50);
+  });
+});
+
+describe('weekParityForDate', () => {
+  it('alterna Semana A (0) e Semana B (1) a cada 7 dias a partir da âncora', () => {
+    const anchor = '2026-12-23';
+    expect(weekParityForDate(anchor, '2026-12-23')).toBe(0);
+    expect(weekParityForDate(anchor, '2026-12-29')).toBe(0);
+    expect(weekParityForDate(anchor, '2026-12-30')).toBe(1);
+    expect(weekParityForDate(anchor, '2027-01-05')).toBe(1);
+    expect(weekParityForDate(anchor, '2027-01-06')).toBe(0);
+    expect(weekParityForDate(anchor, '2026-12-01')).toBe(0);
   });
 });
 
