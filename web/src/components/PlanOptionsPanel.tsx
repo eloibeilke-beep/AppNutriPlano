@@ -28,10 +28,12 @@ function OptionItemRow({
   item,
   onSave,
   onRemove,
+  readOnly = false,
 }: {
   item: PlanOptionItem;
   onSave: (itemId: number, amountG: number, note: string) => Promise<void>;
   onRemove: (item: PlanOptionItem) => Promise<void>;
+  readOnly?: boolean;
 }) {
   const [amount, setAmount] = useState(String(item.amountG));
   const [saving, setSaving] = useState(false);
@@ -75,55 +77,61 @@ function OptionItemRow({
           compra: {formatQuantity(item.purchasePreview.purchaseQty, item.purchasePreview.purchaseUnit)}
         </p>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <div className="relative">
-          <input
-            type="number"
-            inputMode="decimal"
-            min={1}
-            max={5000}
-            step={1}
-            value={amount}
-            onChange={(event) => setAmount(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                void save();
-              }
-              if (event.key === 'Escape') setAmount(String(item.amountG));
-            }}
-            className={`input h-9 w-[96px] py-0 pl-2 pr-8 text-right text-[13px] font-bold tabular-nums ${
-              changed ? 'border-brand-400 ring-4 ring-brand-500/10' : ''
-            }`}
-            aria-label={`Quantidade de ${item.food.name} em ${unit === 'ml' ? 'mililitros' : 'gramas'}`}
-          />
-          <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-muted">
-            {unit}
-          </span>
-        </div>
-        {changed && (
+      {readOnly ? (
+        <span className="shrink-0 rounded-full bg-[#f4f6f1] px-3 py-1.5 text-[12px] font-bold tabular-nums text-ink">
+          {num(item.amountG, 1)} {unit}
+        </span>
+      ) : (
+        <div className="flex shrink-0 items-center gap-1.5">
+          <div className="relative">
+            <input
+              type="number"
+              inputMode="decimal"
+              min={1}
+              max={5000}
+              step={1}
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  void save();
+                }
+                if (event.key === 'Escape') setAmount(String(item.amountG));
+              }}
+              className={`input h-9 w-[96px] py-0 pl-2 pr-8 text-right text-[13px] font-bold tabular-nums ${
+                changed ? 'border-brand-400 ring-4 ring-brand-500/10' : ''
+              }`}
+              aria-label={`Quantidade de ${item.food.name} em ${unit === 'ml' ? 'mililitros' : 'gramas'}`}
+            />
+            <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-muted">
+              {unit}
+            </span>
+          </div>
+          {changed && (
+            <button
+              type="button"
+              onClick={() => void save()}
+              disabled={!valid || saving}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-700 text-white shadow-sm transition hover:bg-brand-800 disabled:opacity-50"
+              aria-label={`Salvar nova quantidade de ${item.food.name}`}
+              title="Salvar quantidade"
+            >
+              {saving ? <Spinner className="h-3.5 w-3.5" /> : <Check className="h-4 w-4" />}
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => void save()}
-            disabled={!valid || saving}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-700 text-white shadow-sm transition hover:bg-brand-800 disabled:opacity-50"
-            aria-label={`Salvar nova quantidade de ${item.food.name}`}
-            title="Salvar quantidade"
+            onClick={() => void remove()}
+            disabled={removing}
+            className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition hover:bg-red-50 hover:text-red-600"
+            aria-label={`Remover ${item.food.name} da opção`}
+            title="Remover alimento"
           >
-            {saving ? <Spinner className="h-3.5 w-3.5" /> : <Check className="h-4 w-4" />}
+            {removing ? <Spinner className="h-3.5 w-3.5" /> : <X className="h-4 w-4" />}
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() => void remove()}
-          disabled={removing}
-          className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition hover:bg-red-50 hover:text-red-600"
-          aria-label={`Remover ${item.food.name} da opção`}
-          title="Remover alimento"
-        >
-          {removing ? <Spinner className="h-3.5 w-3.5" /> : <X className="h-4 w-4" />}
-        </button>
-      </div>
+        </div>
+      )}
     </li>
   );
 }
@@ -274,9 +282,11 @@ function OptionFormModal({
 export function PlanOptionsPanel({
   plan,
   onPlanChange,
+  readOnly = false,
 }: {
   plan: Plan;
   onPlanChange: (plan: Plan) => void;
+  readOnly?: boolean;
 }) {
   const { toast } = useToast();
   const [formTarget, setFormTarget] = useState<{ slot: SlotKey; option: PlanOption | null } | null>(null);
@@ -370,6 +380,11 @@ export function PlanOptionsPanel({
             <p className="mt-1.5 text-[11.5px] leading-relaxed text-muted/85">
               A primeira opção é a padrão até o paciente registrar uma escolha para o dia e a semana.
             </p>
+            {readOnly && (
+              <p className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] font-semibold text-amber-900">
+                Este cardápio está arquivado e disponível apenas para consulta no seu histórico.
+              </p>
+            )}
           </div>
         </div>
       </section>
@@ -395,14 +410,16 @@ export function PlanOptionsPanel({
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm w-fit"
-                  disabled={options.length >= MAX_OPTIONS_PER_SLOT}
-                  onClick={() => setFormTarget({ slot, option: null })}
-                >
-                  <Plus className="h-3.5 w-3.5" /> Adicionar opção
-                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm w-fit"
+                    disabled={options.length >= MAX_OPTIONS_PER_SLOT}
+                    onClick={() => setFormTarget({ slot, option: null })}
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Adicionar opção
+                  </button>
+                )}
               </div>
 
               {options.length === 0 ? (
@@ -437,26 +454,28 @@ export function PlanOptionsPanel({
                             {num(option.totals.carbs, 1)} g · G {num(option.totals.fat, 1)} g
                           </p>
                         </div>
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          <button
-                            type="button"
-                            onClick={() => setFormTarget({ slot, option })}
-                            className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition hover:bg-brand-50 hover:text-brand-800"
-                            aria-label={`Editar opção ${option.title}`}
-                            title="Editar nome, horário e orientação"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDeleteTarget(option)}
-                            className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition hover:bg-red-50 hover:text-red-600"
-                            aria-label={`Remover opção ${option.title}`}
-                            title="Remover opção"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+                        {!readOnly && (
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setFormTarget({ slot, option })}
+                              className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition hover:bg-brand-50 hover:text-brand-800"
+                              aria-label={`Editar opção ${option.title}`}
+                              title="Editar nome, horário e orientação"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(option)}
+                              className="flex h-8 w-8 items-center justify-center rounded-full text-muted transition hover:bg-red-50 hover:text-red-600"
+                              aria-label={`Remover opção ${option.title}`}
+                              title="Remover opção"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex-1 px-4">
@@ -472,6 +491,7 @@ export function PlanOptionsPanel({
                                 item={item}
                                 onSave={saveOptionItem}
                                 onRemove={removeOptionItem}
+                                readOnly={readOnly}
                               />
                             ))}
                           </ul>
@@ -486,13 +506,15 @@ export function PlanOptionsPanel({
                       )}
 
                       <div className="flex flex-col gap-2 border-t border-line/70 bg-[#fbfbf8] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                        <button
-                          type="button"
-                          className="btn btn-soft btn-sm w-fit"
-                          onClick={() => setPickerOptionId(option.id)}
-                        >
-                          <Plus className="h-3.5 w-3.5" /> Adicionar alimento
-                        </button>
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            className="btn btn-soft btn-sm w-fit"
+                            onClick={() => setPickerOptionId(option.id)}
+                          >
+                            <Plus className="h-3.5 w-3.5" /> Adicionar alimento
+                          </button>
+                        )}
                         <p className="text-[11.5px] text-muted">
                           <span className="font-bold text-ink">{num(option.totals.kcal, 0)} kcal</span> · Fibras{' '}
                           {num(option.totals.fiber, 1)} g

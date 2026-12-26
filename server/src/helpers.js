@@ -153,7 +153,9 @@ export function listPlanRows(clientId = null, nutritionistId = null, includeAll 
     params.push(clientId);
   }
   if (!includeAll && nutritionistId != null) {
-    where.push('c.nutritionist_id = ?');
+    // A nutricionista mantém no histórico os cardápios que são dela, mesmo
+    // depois que o paciente é transferido para outra responsável.
+    where.push('p.nutritionist_id = ?');
     params.push(nutritionistId);
   }
   const sql = `${PLAN_SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
@@ -161,12 +163,38 @@ export function listPlanRows(clientId = null, nutritionistId = null, includeAll 
   return db.prepare(sql).all(...params);
 }
 
-export function getActivePlanRow(clientId) {
+export function getActivePlanRow(clientId, nutritionistId = null) {
+  if (nutritionistId != null) {
+    return (
+      db
+        .prepare(
+          `${PLAN_SELECT} WHERE p.client_id = ? AND p.status = 'active' AND p.nutritionist_id = ?
+           ORDER BY p.updated_at DESC, p.id DESC LIMIT 1`,
+        )
+        .get(clientId, nutritionistId) ?? null
+    );
+  }
   return (
     db
       .prepare(`${PLAN_SELECT} WHERE p.client_id = ? AND p.status = 'active' ORDER BY p.updated_at DESC, p.id DESC LIMIT 1`)
       .get(clientId) ?? null
   );
+}
+
+/**
+ * Troca a nutricionista responsável pelo paciente sem migrar o cardápio.
+ * O plano ativo é arquivado e permanece com a nutricionista anterior; o
+ * paciente fica sem plano ativo até a nova responsável publicar um novo.
+ */
+export function transferClientNutritionist(clientId, nutritionistId) {
+  const now = nowISO();
+  db.transaction(() => {
+    db.prepare('UPDATE clients SET nutritionist_id = ? WHERE id = ?').run(nutritionistId, clientId);
+    db.prepare(
+      `UPDATE plans SET status = 'archived', updated_at = ?
+       WHERE client_id = ? AND status = 'active'`,
+    ).run(now, clientId);
+  })();
 }
 
 export function calcTotals(items) {
@@ -444,6 +472,7 @@ export function hydratePlan(planId, { week: requestedWeek = 0 } = {}) {
     clientName: row.clientName,
     clientEmail: row.clientEmail,
     nutritionistId: row.nutritionistId,
+    clientNutritionistId: row.clientNutritionistId,
     name: row.name,
     startDate: row.startDate,
     status: row.status,
@@ -548,17 +577,39 @@ export function countUnreadMessages(clientId, viewerUserId) {
 
 /**
  * Resumo de um cliente para listas, dashboard e conversas.
+ *
+ * `viewer` pode ser o usuário autenticado (para filtrar os cardápios pela
+ * responsável atual) ou apenas um id (compatibilidade).
  */
-export function summarizeClient(row, viewerUserId = null) {
+export function summarizeClient(row, viewer = null) {
   const client = mapClient(row);
   const today = todayISO();
+  const viewerUser = viewer && typeof viewer === 'object' ? viewer : null;
+  const viewerUserId = viewerUser ? viewerUser.id : viewer;
+
+  // A nutricionista só enxerga os cardápios criados por ela; a nova
+  // responsável não vê o histórico que ficou com a nutricionista anterior.
+  let planVisibilitySql = '';
+  const planVisibilityParams = [];
+  if (viewerUser?.role === 'nutritionist') {
+    planVisibilitySql = ' AND nutritionist_id = ?';
+    planVisibilityParams.push(viewerUser.id);
+  } else if (viewerUser?.role === 'client') {
+    planVisibilitySql = " AND status = 'active'";
+  }
 
   const activePlanRow = db
-    .prepare(`SELECT * FROM plans WHERE client_id = ? AND status = 'active' ORDER BY updated_at DESC, id DESC LIMIT 1`)
-    .get(row.id);
+    .prepare(
+      `SELECT * FROM plans WHERE client_id = ? AND status = 'active'${planVisibilitySql}
+       ORDER BY updated_at DESC, id DESC LIMIT 1`,
+    )
+    .get(row.id, ...planVisibilityParams);
   const latestPlanRow = db
-    .prepare(`SELECT * FROM plans WHERE client_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1`)
-    .get(row.id);
+    .prepare(
+      `SELECT * FROM plans WHERE client_id = ?${planVisibilitySql}
+       ORDER BY updated_at DESC, id DESC LIMIT 1`,
+    )
+    .get(row.id, ...planVisibilityParams);
 
   let adherence7d = null;
   let completed7d = 0;

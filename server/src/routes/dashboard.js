@@ -13,7 +13,7 @@ router.get('/', (req, res) => {
   const includeAll = req.user.role === 'admin';
   const today = todayISO();
   const rows = listClientRows(req.user.id, includeAll);
-  const clients = rows.map((row) => summarizeClient(row, req.user.id));
+  const clients = rows.map((row) => summarizeClient(row, req.user));
 
   // Hidrata os planos ativos uma única vez para enriquecer resumos e calcular compras.
   const activePlanRows = rows

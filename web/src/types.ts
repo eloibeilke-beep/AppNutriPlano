@@ -51,6 +51,13 @@ export interface TransferClientResponse {
   };
 }
 
+/** Opção de nutricionista visível para o paciente no perfil. */
+export interface NutritionistSummary {
+  id: number;
+  name: string;
+  avatarColor: string;
+}
+
 export interface Food {
   id: number;
   name: string;
@@ -156,6 +163,8 @@ export interface Plan {
   clientName: string;
   clientEmail?: string;
   nutritionistId: number;
+  /** Nutricionista atualmente responsável pelo paciente (pode diferir de nutritionistId). */
+  clientNutritionistId?: number;
   name: string;
   startDate: string;
   status: PlanStatus;
@@ -195,6 +204,8 @@ export interface PlanSummary {
   activeDays: number;
   totalConfiguredMeals: number;
   dayOverview: Array<{ weekday: number; mealsCount: number; totals: Totals }>;
+  /** Indica se o usuário autenticado pode editar/ativar/excluir este cardápio. */
+  canEdit: boolean;
 }
 
 export interface PlanBrief {

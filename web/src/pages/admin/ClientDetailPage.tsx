@@ -545,7 +545,8 @@ export function ClientDetailPage() {
                 <ArrowLeftRight className="h-3.5 w-3.5" /> Transferir paciente
               </button>
               <p className="mt-2 text-[11px] leading-snug text-muted">
-                Troca a nutricionista mantendo o mesmo e-mail e todo o histórico de cardápios, pesos e mensagens.
+                Troca a nutricionista mantendo o mesmo e-mail, o histórico de peso e as mensagens. O cardápio atual é
+                arquivado e fica com a nutricionista anterior.
               </p>
             </div>
           )}

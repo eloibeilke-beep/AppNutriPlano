@@ -69,7 +69,7 @@ export function TransferClientModal({
         method: 'POST',
         body: { nutritionistId: selected.id },
       });
-      toast(`O prontuário de ${client.name} foi transferido para ${selected.name}.`);
+      toast(`O prontuário de ${client.name} foi transferido para ${selected.name}. O paciente ficou sem cardápio ativo.`);
       onClose();
       onTransferred(result);
     } catch (err) {
@@ -176,9 +176,10 @@ export function TransferClientModal({
         {selected && (
           <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-[12.5px] leading-relaxed text-amber-900">
             O prontuário de <strong className="font-semibold">{client.name}</strong> passa para{' '}
-            <strong className="font-semibold">{selected.name}</strong>. Todos os cardápios (inclusive o ativo, as
-            opções e as escolhas), o histórico de peso e as mensagens são mantidos. O e-mail de acesso continua{' '}
-            <strong className="font-semibold">{client.email}</strong>.
+            <strong className="font-semibold">{selected.name}</strong>. O cardápio atual é arquivado e permanece no
+            histórico da nutricionista anterior — a nova responsável não vê nem edita esse cardápio. O paciente fica sem
+            plano ativo até você publicar um novo. O histórico de peso, as mensagens e o e-mail de acesso continuam
+            valendo.
           </div>
         )}
       </form>

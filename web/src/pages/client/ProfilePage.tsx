@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Activity,
+  ArrowLeftRight,
   ArrowRight,
   CalendarDays,
   LogOut,
@@ -27,6 +29,7 @@ import {
 import type { ClientDetailResponse } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { Avatar } from '../../components/Avatar';
+import { ChangeNutritionistModal } from '../../components/ChangeNutritionistModal';
 import { WeightTracker } from '../../components/WeightTracker';
 import { ClientStatusPill, ErrorState, PageLoader } from '../../components/ui';
 
@@ -62,6 +65,7 @@ function InfoRow({
 export function ProfilePage() {
   const { clientId, user, logout } = useAuth();
   const navigate = useNavigate();
+  const [changeNutritionistOpen, setChangeNutritionistOpen] = useState(false);
   const { data, loading, error, reload } = useLoader(async (signal) => {
     if (!clientId) throw new Error('Seu perfil de paciente não foi encontrado.');
     return api<ClientDetailResponse>(`/api/clients/${clientId}`, { signal });
@@ -316,23 +320,32 @@ export function ProfilePage() {
           )}
 
           {nutritionist && (
-            <section className="card flex items-center gap-3 p-4">
-              <Avatar name={nutritionist.name} color={nutritionist.avatarColor || 'emerald'} size="sm" />
-              <div className="min-w-0 flex-1">
-                <p className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-muted">Sua nutricionista</p>
-                <p className="mt-0.5 truncate text-[13.5px] font-bold text-ink">{nutritionist.name}</p>
-                <p className="mt-0.5 flex items-center gap-1 text-[11px] text-muted">
-                  <ShieldCheck className="h-3 w-3 text-brand-600" /> Acompanhamento exclusivo pelo app
-                </p>
+            <section className="card p-4">
+              <div className="flex items-center gap-3">
+                <Avatar name={nutritionist.name} color={nutritionist.avatarColor || 'emerald'} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[10.5px] font-bold uppercase tracking-[0.1em] text-muted">Sua nutricionista</p>
+                  <p className="mt-0.5 truncate text-[13.5px] font-bold text-ink">{nutritionist.name}</p>
+                  <p className="mt-0.5 flex items-center gap-1 text-[11px] text-muted">
+                    <ShieldCheck className="h-3 w-3 text-brand-600" /> Acompanhamento exclusivo pelo app
+                  </p>
+                </div>
+                <Link
+                  to="/app/conversa"
+                  className="btn btn-soft btn-icon h-9 w-9 shrink-0"
+                  aria-label="Conversar com a nutricionista"
+                  title="Conversar"
+                >
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
               </div>
-              <Link
-                to="/app/conversa"
-                className="btn btn-soft btn-icon h-9 w-9 shrink-0"
-                aria-label="Conversar com a nutricionista"
-                title="Conversar"
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm mt-3 w-full"
+                onClick={() => setChangeNutritionistOpen(true)}
               >
-                <ArrowRight className="h-4 w-4" />
-              </Link>
+                <ArrowLeftRight className="h-3.5 w-3.5" /> Trocar de nutricionista
+              </button>
             </section>
           )}
 
@@ -341,6 +354,14 @@ export function ProfilePage() {
           </button>
         </aside>
       </div>
+
+      <ChangeNutritionistModal
+        open={changeNutritionistOpen}
+        currentNutritionistId={nutritionist?.id ?? null}
+        currentNutritionistName={nutritionist?.name}
+        onClose={() => setChangeNutritionistOpen(false)}
+        onChanged={() => reload()}
+      />
     </div>
   );
 }

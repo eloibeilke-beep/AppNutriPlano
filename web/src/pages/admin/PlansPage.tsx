@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CalendarDays,
   Check,
+  Eye,
   NotebookText,
   PencilLine,
   Play,
@@ -535,9 +536,17 @@ export function PlansPage() {
 
                 <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-line/70 pt-4">
                   <Link to={`/admin/cardapios/${plan.id}`} className="btn btn-primary btn-sm flex-1">
-                    <PencilLine className="h-3.5 w-3.5" /> Editar cardápio
+                    {plan.canEdit ? (
+                      <>
+                        <PencilLine className="h-3.5 w-3.5" /> Editar cardápio
+                      </>
+                    ) : (
+                      <>
+                        <Eye className="h-3.5 w-3.5" /> Ver cardápio
+                      </>
+                    )}
                   </Link>
-                  {plan.status !== 'active' && (
+                  {plan.canEdit && plan.status !== 'active' && (
                     <button
                       type="button"
                       className="btn btn-soft btn-sm"
@@ -546,7 +555,7 @@ export function PlansPage() {
                       <Play className="h-3.5 w-3.5" /> Ativar
                     </button>
                   )}
-                  {plan.status !== 'active' && (
+                  {plan.canEdit && plan.status !== 'active' && (
                     <button
                       type="button"
                       className="btn btn-danger btn-sm h-[34px] w-[34px] px-0"

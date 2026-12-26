@@ -13,6 +13,7 @@ import {
   listClientRows,
   summarizeClient,
   todayISO,
+  transferClientNutritionist,
 } from '../helpers.js';
 import {
   ISODate,
@@ -80,7 +81,7 @@ router.use(requireAuth);
 router.get('/', requireStaff, (req, res) => {
   const includeAll = req.user.role === 'admin';
   const rows = listClientRows(req.user.id, includeAll);
-  const clients = rows.map((row) => summarizeClient(row, req.user.id));
+  const clients = rows.map((row) => summarizeClient(row, req.user));
   res.json({ clients });
 });
 
@@ -157,7 +158,7 @@ router.post('/', requireStaff, (req, res) => {
   })();
 
   const row = getClientRow(created);
-  return res.status(201).json({ client: summarizeClient(row, req.user.id) });
+  return res.status(201).json({ client: summarizeClient(row, req.user) });
 });
 
 // Detalhe do paciente
@@ -168,14 +169,31 @@ router.get('/:id', (req, res) => {
   if (!row) return res.status(404).json({ error: 'Paciente não encontrado.' });
   if (!canAccessClient(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
 
-  const activeRow = getActivePlanRow(clientId);
+  const activeRow = getActivePlanRow(
+    clientId,
+    req.user.role === 'nutritionist' ? req.user.id : null,
+  );
   const activePlan = activeRow ? hydratePlan(activeRow.id) : null;
-  const planRows = db
-    .prepare(
-      `SELECT id FROM plans WHERE client_id = ? AND status != 'archived'
-       ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, updated_at DESC`,
-    )
-    .all(clientId);
+
+  let planRows;
+  if (req.user.role === 'admin') {
+    planRows = db
+      .prepare(
+        `SELECT id FROM plans WHERE client_id = ? AND status != 'archived'
+         ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, updated_at DESC`,
+      )
+      .all(clientId);
+  } else if (req.user.role === 'nutritionist') {
+    // A nova responsável não vê os cardápios que ficaram no histórico da anterior.
+    planRows = db
+      .prepare(
+        `SELECT id FROM plans WHERE client_id = ? AND nutritionist_id = ? AND status != 'archived'
+         ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, updated_at DESC`,
+      )
+      .all(clientId, req.user.id);
+  } else {
+    planRows = activeRow ? [{ id: activeRow.id }] : [];
+  }
   const plans = planRows
     .map((r) => hydratePlan(r.id))
     .filter(Boolean)
@@ -196,7 +214,7 @@ router.get('/:id', (req, res) => {
     .get(row.nutritionistId);
 
   res.json({
-    client: summarizeClient(row, req.user.id),
+    client: summarizeClient(row, req.user),
     activePlan,
     plans,
     weights: getWeightRows(clientId),
@@ -204,7 +222,7 @@ router.get('/:id', (req, res) => {
   });
 });
 
-// Transfere o paciente (com todos os cardápios e o histórico) para outra nutricionista
+// Transfere o paciente para outra nutricionista sem migrar o cardápio
 router.post('/:id/transfer', requireStaff, (req, res) => {
   const clientId = parseId(req.params.id);
   if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
@@ -228,15 +246,13 @@ router.post('/:id/transfer', requireStaff, (req, res) => {
     return res.status(409).json({ error: 'O paciente já está com esta nutricionista.' });
   }
 
-  db.transaction(() => {
-    db.prepare('UPDATE clients SET nutritionist_id = ? WHERE id = ?').run(target.id, clientId);
-    // O histórico de cardápios acompanha o paciente para manter as contagens e permissões coerentes.
-    db.prepare('UPDATE plans SET nutritionist_id = ? WHERE client_id = ?').run(target.id, clientId);
-  })();
+  // O cardápio não acompanha a troca: o ativo é arquivado e permanece com a
+  // nutricionista anterior; a nova responsável começa sem plano ativo.
+  transferClientNutritionist(clientId, target.id);
 
   const updated = getClientRow(clientId);
   res.json({
-    client: summarizeClient(updated, req.user.id),
+    client: summarizeClient(updated, req.user),
     nutritionist: {
       id: target.id,
       name: target.name,
@@ -283,7 +299,7 @@ router.put('/:id', (req, res) => {
     );
   })();
 
-  res.json({ client: summarizeClient(getClientRow(clientId), req.user.id) });
+  res.json({ client: summarizeClient(getClientRow(clientId), req.user) });
 });
 
 // Lista de compras do paciente (plano ativo ou plano informado)
@@ -305,11 +321,17 @@ router.get('/:id/shopping', (req, res) => {
     if (!planRow || planRow.clientId !== clientId) {
       return res.status(404).json({ error: 'Cardápio não encontrado para este paciente.' });
     }
+    if (req.user.role === 'nutritionist' && planRow.nutritionistId !== req.user.id) {
+      return res.status(403).json({ error: 'Acesso negado.' });
+    }
     if (req.user.role === 'client' && planRow.status !== 'active') {
       return res.status(403).json({ error: 'Acesso negado.' });
     }
   } else {
-    planRow = getActivePlanRow(clientId);
+    planRow = getActivePlanRow(
+      clientId,
+      req.user.role === 'nutritionist' ? req.user.id : null,
+    );
     if (!planRow) {
       return res.status(404).json({ error: 'Este paciente ainda não possui um cardápio ativo.' });
     }

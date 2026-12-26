@@ -39,6 +39,7 @@ import {
   weekdayFromISO,
 } from '../../lib/format';
 import type { Plan, PlanItem, PlanMeal, PlanOption, SlotKey } from '../../types';
+import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { Avatar } from '../../components/Avatar';
 import { FoodPickerModal } from '../../components/FoodPickerModal';
@@ -64,10 +65,12 @@ function ItemRow({
   item,
   onSave,
   onRemove,
+  readOnly = false,
 }: {
   item: PlanItem;
   onSave: (itemId: number, amountG: number, note: string) => Promise<void>;
   onRemove: (item: PlanItem) => Promise<void>;
+  readOnly?: boolean;
 }) {
   const [amount, setAmount] = useState(String(item.amountG));
   const [saving, setSaving] = useState(false);
@@ -111,55 +114,61 @@ function ItemRow({
           compra: {formatQuantity(item.purchasePreview.purchaseQty, item.purchasePreview.purchaseUnit)}
         </p>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <div className="relative">
-          <input
-            type="number"
-            inputMode="decimal"
-            min={1}
-            max={5000}
-            step={1}
-            value={amount}
-            onChange={(event) => setAmount(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                void save();
-              }
-              if (event.key === 'Escape') setAmount(String(item.amountG));
-            }}
-            className={`input h-9 w-[96px] py-0 pl-2 pr-8 text-right text-[13px] font-bold tabular-nums ${
-              changed ? 'border-brand-400 ring-4 ring-brand-500/10' : ''
-            }`}
-            aria-label={`Quantidade de ${item.food.name} em ${unit === 'ml' ? 'mililitros' : 'gramas'}`}
-          />
-          <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-muted">
-            {unit}
-          </span>
-        </div>
-        {changed && (
+      {readOnly ? (
+        <span className="shrink-0 rounded-full bg-[#f4f6f1] px-3 py-1.5 text-[12px] font-bold tabular-nums text-ink">
+          {num(item.amountG, 1)} {unit}
+        </span>
+      ) : (
+        <div className="flex shrink-0 items-center gap-1.5">
+          <div className="relative">
+            <input
+              type="number"
+              inputMode="decimal"
+              min={1}
+              max={5000}
+              step={1}
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  void save();
+                }
+                if (event.key === 'Escape') setAmount(String(item.amountG));
+              }}
+              className={`input h-9 w-[96px] py-0 pl-2 pr-8 text-right text-[13px] font-bold tabular-nums ${
+                changed ? 'border-brand-400 ring-4 ring-brand-500/10' : ''
+              }`}
+              aria-label={`Quantidade de ${item.food.name} em ${unit === 'ml' ? 'mililitros' : 'gramas'}`}
+            />
+            <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-muted">
+              {unit}
+            </span>
+          </div>
+          {changed && (
+            <button
+              type="button"
+              onClick={() => void save()}
+              disabled={!valid || saving}
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-700 text-white shadow-sm transition hover:bg-brand-800 disabled:opacity-50"
+              aria-label={`Salvar nova quantidade de ${item.food.name}`}
+              title="Salvar quantidade"
+            >
+              {saving ? <Spinner className="h-3.5 w-3.5" /> : <Check className="h-4 w-4" />}
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => void save()}
-            disabled={!valid || saving}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-700 text-white shadow-sm transition hover:bg-brand-800 disabled:opacity-50"
-            aria-label={`Salvar nova quantidade de ${item.food.name}`}
-            title="Salvar quantidade"
+            onClick={() => void remove()}
+            disabled={removing}
+            className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition hover:bg-red-50 hover:text-red-600"
+            aria-label={`Remover ${item.food.name} da refeição`}
+            title="Remover alimento"
           >
-            {saving ? <Spinner className="h-3.5 w-3.5" /> : <Check className="h-4 w-4" />}
+            {removing ? <Spinner className="h-3.5 w-3.5" /> : <X className="h-4 w-4" />}
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() => void remove()}
-          disabled={removing}
-          className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition hover:bg-red-50 hover:text-red-600"
-          aria-label={`Remover ${item.food.name} da refeição`}
-          title="Remover alimento"
-        >
-          {removing ? <Spinner className="h-3.5 w-3.5" /> : <X className="h-4 w-4" />}
-        </button>
-      </div>
+        </div>
+      )}
     </li>
   );
 }
@@ -175,6 +184,7 @@ function MealCard({
   onAddFood,
   onSaveItem,
   onRemoveItem,
+  readOnly = false,
 }: {
   meal: PlanMeal;
   onEdit: () => void;
@@ -182,6 +192,7 @@ function MealCard({
   onAddFood: () => void;
   onSaveItem: (itemId: number, amountG: number, note: string) => Promise<void>;
   onRemoveItem: (item: PlanItem) => Promise<void>;
+  readOnly?: boolean;
 }) {
   const period = SLOT_META[meal.slot]?.period || 'Matutino';
   return (
@@ -201,26 +212,28 @@ function MealCard({
             {num(meal.totals.protein, 1)} g · C {num(meal.totals.carbs, 1)} g · G {num(meal.totals.fat, 1)} g
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={onEdit}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition hover:bg-brand-50 hover:text-brand-800"
-            aria-label={`Editar refeição ${meal.title}`}
-            title="Editar nome, horário e orientação"
-          >
-            <Pencil className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onDelete}
-            className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition hover:bg-red-50 hover:text-red-600"
-            aria-label={`Remover refeição ${meal.title}`}
-            title="Remover refeição"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
-        </div>
+        {!readOnly && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={onEdit}
+              className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition hover:bg-brand-50 hover:text-brand-800"
+              aria-label={`Editar refeição ${meal.title}`}
+              title="Editar nome, horário e orientação"
+            >
+              <Pencil className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onDelete}
+              className="flex h-9 w-9 items-center justify-center rounded-full text-muted transition hover:bg-red-50 hover:text-red-600"
+              aria-label={`Remover refeição ${meal.title}`}
+              title="Remover refeição"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="px-4 sm:px-5">
@@ -231,7 +244,7 @@ function MealCard({
         ) : (
           <ul className="divide-y divide-line/60">
             {meal.items.map((item) => (
-              <ItemRow key={item.id} item={item} onSave={onSaveItem} onRemove={onRemoveItem} />
+              <ItemRow key={item.id} item={item} onSave={onSaveItem} onRemove={onRemoveItem} readOnly={readOnly} />
             ))}
           </ul>
         )}
@@ -245,9 +258,13 @@ function MealCard({
       )}
 
       <div className="flex flex-col gap-2 border-t border-line/70 bg-[#fbfbf8] px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-        <button type="button" className="btn btn-soft btn-sm w-fit" onClick={onAddFood}>
-          <Plus className="h-3.5 w-3.5" /> Adicionar alimento
-        </button>
+        {!readOnly ? (
+          <button type="button" className="btn btn-soft btn-sm w-fit" onClick={onAddFood}>
+            <Plus className="h-3.5 w-3.5" /> Adicionar alimento
+          </button>
+        ) : (
+          <span className="text-[11.5px] font-semibold text-muted">Somente leitura</span>
+        )}
         <p className="text-[11.5px] text-muted">
           <span className="font-bold text-ink">{num(meal.totals.kcal, 0)} kcal</span> · P {num(meal.totals.protein, 1)} g ·
           C {num(meal.totals.carbs, 1)} g · G {num(meal.totals.fat, 1)} g · Fibras {num(meal.totals.fiber, 1)} g
@@ -265,10 +282,12 @@ function SlotOptionsSummary({
   slot,
   options,
   onManage,
+  readOnly = false,
 }: {
   slot: SlotKey;
   options: PlanOption[];
   onManage: () => void;
+  readOnly?: boolean;
 }) {
   const meta = SLOT_META[slot];
   return (
@@ -307,9 +326,11 @@ function SlotOptionsSummary({
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/70 bg-[#fbfbf8] px-4 py-3 sm:px-5">
         <p className="text-[11.5px] text-muted">Refeição com opções definidas pela nutricionista</p>
-        <button type="button" className="btn btn-soft btn-sm" onClick={onManage}>
-          <ListChecks className="h-3.5 w-3.5" /> Gerenciar opções
-        </button>
+        {!readOnly && (
+          <button type="button" className="btn btn-soft btn-sm" onClick={onManage}>
+            <ListChecks className="h-3.5 w-3.5" /> Gerenciar opções
+          </button>
+        )}
       </div>
     </article>
   );
@@ -579,6 +600,7 @@ export function PlanBuilderPage() {
   const { id } = useParams<{ id: string }>();
   const planId = Number(id);
   const validId = Number.isInteger(planId) && planId > 0;
+  const { user } = useAuth();
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -757,6 +779,16 @@ export function PlanBuilderPage() {
   }
   if (!plan) return null;
 
+  // Cardápios históricos (de pacientes que já foram transferidos para outra
+  // nutricionista) ficam disponíveis apenas para consulta.
+  const readOnly =
+    user?.role !== 'admin' &&
+    !(
+      user?.role === 'nutritionist' &&
+      plan.nutritionistId === user.id &&
+      plan.clientNutritionistId === user.id
+    );
+
   const day = plan.week[weekday];
   const currentSlots = plan.slots;
   const weekStart = startOfWeekISO(today);
@@ -812,17 +844,25 @@ export function PlanBuilderPage() {
           </div>
 
           <div className="no-print flex flex-wrap items-center gap-2">
-            <button type="button" className="btn btn-secondary" onClick={() => setSettingsOpen(true)}>
-              <Settings2 className="h-4 w-4" /> Configurações
-            </button>
-            {plan.status === 'active' ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-50 px-4 py-2.5 text-[13px] font-bold text-brand-800">
-                <CheckCircle2 className="h-4 w-4" /> Publicado no app do paciente
+            {readOnly ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-4 py-2.5 text-[13px] font-bold text-amber-800">
+                <Info className="h-4 w-4" /> Somente leitura no histórico
               </span>
             ) : (
-              <button type="button" className="btn btn-primary" onClick={() => setActivateConfirm(true)}>
-                <Sparkles className="h-4 w-4" /> Ativar cardápio
-              </button>
+              <>
+                <button type="button" className="btn btn-secondary" onClick={() => setSettingsOpen(true)}>
+                  <Settings2 className="h-4 w-4" /> Configurações
+                </button>
+                {plan.status === 'active' ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-50 px-4 py-2.5 text-[13px] font-bold text-brand-800">
+                    <CheckCircle2 className="h-4 w-4" /> Publicado no app do paciente
+                  </span>
+                ) : (
+                  <button type="button" className="btn btn-primary" onClick={() => setActivateConfirm(true)}>
+                    <Sparkles className="h-4 w-4" /> Ativar cardápio
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -852,6 +892,16 @@ export function PlanBuilderPage() {
           ))}
         </div>
       </section>
+
+      {readOnly && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3.5 text-[12.5px] leading-relaxed text-amber-900">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" />
+          <p>
+            Este cardápio foi arquivado após a transferência do paciente para outra nutricionista. Ele permanece no seu
+            histórico apenas para consulta — não é possível editá-lo nem ativá-lo novamente.
+          </p>
+        </div>
+      )}
 
       {/* Abas */}
       <div className="no-print flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -896,9 +946,11 @@ export function PlanBuilderPage() {
         {tab !== 'compras' && (
           <p className="flex items-center gap-1.5 text-[11.5px] text-muted">
             <Info className="h-3.5 w-3.5" />{' '}
-            {tab === 'cardapio'
-              ? 'As alterações são salvas automaticamente.'
-              : 'As opções valem para todos os dias da semana e são salvas automaticamente.'}
+            {readOnly
+              ? 'Cardápio arquivado — somente leitura.'
+              : tab === 'cardapio'
+                ? 'As alterações são salvas automaticamente.'
+                : 'As opções valem para todos os dias da semana e são salvas automaticamente.'}
           </p>
         )}
       </div>
@@ -906,7 +958,7 @@ export function PlanBuilderPage() {
       {tab === 'compras' ? (
         <ShoppingPanel mode="plan" planId={plan.id} key={plan.id} />
       ) : tab === 'opcoes' ? (
-        <PlanOptionsPanel plan={plan} onPlanChange={applyPlan} />
+        <PlanOptionsPanel plan={plan} onPlanChange={applyPlan} readOnly={readOnly} />
       ) : (
         <div className="space-y-5">
           {/* Refeições por dia */}
@@ -929,8 +981,9 @@ export function PlanBuilderPage() {
                     <button
                       key={count}
                       type="button"
+                      disabled={readOnly}
                       onClick={() => {
-                        if (!active) setPresetConfirm(count);
+                        if (!active && !readOnly) setPresetConfirm(count);
                       }}
                       aria-pressed={active}
                       className={`relative rounded-2xl border px-3.5 py-3 text-left transition ${
@@ -1055,6 +1108,7 @@ export function PlanBuilderPage() {
                       slot={slot}
                       options={slotOptions}
                       onManage={() => setTab('opcoes')}
+                      readOnly={readOnly}
                     />
                   );
                 }
@@ -1071,9 +1125,11 @@ export function PlanBuilderPage() {
                         {meta.period} · sugestão de horário {meta.defaultTime}
                       </p>
                       <p className="mt-1 max-w-[240px] text-[11.5px] leading-relaxed text-muted/85">{meta.hint}</p>
-                      <button type="button" className="btn btn-primary btn-sm mt-3.5" onClick={() => void addMeal(slot)}>
-                        <Plus className="h-3.5 w-3.5" /> Adicionar {meta.label.toLowerCase()}
-                      </button>
+                      {!readOnly && (
+                        <button type="button" className="btn btn-primary btn-sm mt-3.5" onClick={() => void addMeal(slot)}>
+                          <Plus className="h-3.5 w-3.5" /> Adicionar {meta.label.toLowerCase()}
+                        </button>
+                      )}
                     </div>
                   );
                 }
@@ -1086,6 +1142,7 @@ export function PlanBuilderPage() {
                     onAddFood={() => setPickerMealId(meal.id)}
                     onSaveItem={saveItem}
                     onRemoveItem={removeItem}
+                    readOnly={readOnly}
                   />
                 );
               })}

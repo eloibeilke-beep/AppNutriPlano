@@ -9,6 +9,7 @@ import {
   getClientRow,
   hydratePlan,
   todayISO,
+  transferClientNutritionist,
 } from '../helpers.js';
 import { SLOT_META, isoWeekday, slotsFor } from '../mealSlots.js';
 import { parseISODate, weekParityForDate } from '../calc.js';
@@ -31,6 +32,60 @@ function requireClient(req, res, next) {
 }
 
 router.use(requireClient);
+
+// ---------- Troca de nutricionista pelo próprio paciente ----------
+
+router.get('/nutritionists', (req, res) => {
+  const clientRow = getClientRow(req.clientId);
+  if (!clientRow) return res.status(404).json({ error: 'Perfil de paciente não encontrado.' });
+  const nutritionists = db
+    .prepare(
+      `SELECT id, name, avatar_color AS avatarColor
+       FROM users
+       WHERE role = 'nutritionist' AND id != ?
+       ORDER BY name COLLATE NOCASE, id`,
+    )
+    .all(clientRow.nutritionistId);
+  res.json({ nutritionists });
+});
+
+router.put('/nutritionist', (req, res) => {
+  const schema = z.object({
+    nutritionistId: z.coerce
+      .number()
+      .int('Selecione uma nutricionista válida.')
+      .positive('Selecione uma nutricionista válida.'),
+  });
+  const data = parseBody(schema, req, res);
+  if (!data) return;
+
+  const clientRow = getClientRow(req.clientId);
+  if (!clientRow) return res.status(404).json({ error: 'Perfil de paciente não encontrado.' });
+
+  const target = db
+    .prepare(
+      `SELECT id, name, avatar_color AS avatarColor
+       FROM users WHERE id = ? AND role = 'nutritionist'`,
+    )
+    .get(data.nutritionistId);
+  if (!target) return res.status(404).json({ error: 'Nutricionista não encontrada.' });
+  if (target.id === clientRow.nutritionistId) {
+    return res.status(409).json({ error: 'Você já está em acompanhamento com esta nutricionista.' });
+  }
+
+  // O cardápio não acompanha a troca: o ativo é arquivado e permanece com a
+  // nutricionista anterior; a nova responsável começa sem plano ativo.
+  transferClientNutritionist(clientRow.id, target.id);
+
+  res.json({
+    ok: true,
+    nutritionist: {
+      id: target.id,
+      name: target.name,
+      avatarColor: target.avatarColor || 'emerald',
+    },
+  });
+});
 
 function lastGuidanceFor(clientId) {
   return (

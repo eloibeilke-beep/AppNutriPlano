@@ -36,18 +36,31 @@ const mealsPerDaySchema = z.coerce
 function canReadPlan(user, planRow) {
   if (!user || !planRow) return false;
   if (user.role === 'admin') return true;
-  if (user.role === 'nutritionist') return planRow.clientNutritionistId === user.id;
-  if (user.role === 'client') return planRow.clientUserId === user.id;
+  // A nutricionista mantém acesso de leitura ao histórico dos cardápios que criou,
+  // mesmo depois de o paciente ser transferido; a nova responsável não os enxerga.
+  if (user.role === 'nutritionist') return planRow.nutritionistId === user.id;
+  // O paciente só pode acessar o cardápio que está ativo no momento.
+  if (user.role === 'client') return planRow.clientUserId === user.id && planRow.status === 'active';
   return false;
 }
 
 function canEditPlan(user, planRow) {
   if (!user || !planRow) return false;
   if (user.role === 'admin') return true;
-  return user.role === 'nutritionist' && planRow.clientNutritionistId === user.id;
+  // Só edita quem criou o cardápio e continua sendo a nutricionista atual do paciente.
+  return (
+    user.role === 'nutritionist' &&
+    planRow.nutritionistId === user.id &&
+    planRow.clientNutritionistId === user.id
+  );
 }
 
-function planSummary(plan) {
+function planSummary(plan, user) {
+  const canEdit =
+    user?.role === 'admin' ||
+    (user?.role === 'nutritionist' &&
+      plan.nutritionistId === user.id &&
+      plan.clientNutritionistId === user.id);
   return {
     id: plan.id,
     clientId: plan.clientId,
@@ -63,6 +76,7 @@ function planSummary(plan) {
     avgTotals: plan.avgTotals,
     activeDays: plan.activeDays,
     totalConfiguredMeals: plan.totalConfiguredMeals,
+    canEdit,
     dayOverview: plan.week.map((day) => ({
       weekday: day.weekday,
       mealsCount: day.meals.length,
@@ -197,7 +211,12 @@ router.get('/', requireStaff, (req, res) => {
     if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
   }
   const rows = listPlanRows(clientId, req.user.id, req.user.role === 'admin');
-  const plans = rows.map((row) => planSummary(hydratePlan(row.id))).filter(Boolean);
+  const plans = rows
+    .map((row) => {
+      const plan = hydratePlan(row.id);
+      return plan ? planSummary(plan, req.user) : null;
+    })
+    .filter(Boolean);
   res.json({ plans });
 });
 

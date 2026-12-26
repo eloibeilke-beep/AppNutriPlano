@@ -622,7 +622,7 @@ describe('API — cadastro de pacientes', () => {
 });
 
 describe('API — transferência de paciente entre nutricionistas', () => {
-  it('transfere o paciente com os cardápios e o histórico sem duplicar o e-mail', async () => {
+  it('transfere o paciente sem migrar o cardápio e mantém o histórico com a origem', async () => {
     const admin = await login('admin@nutriplano.app', 'admin123');
     const origem = await login('nutri@nutriplano.app', 'nutri123');
     const stamp = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
@@ -717,19 +717,42 @@ describe('API — transferência de paciente entre nutricionistas', () => {
       email: destinoEmail,
     });
 
-    // Origem perde o acesso; destino passa a ver paciente, cardápio e contagens.
+    // Origem perde o acesso ao paciente, mas mantém o cardápio no histórico (somente leitura).
     expect((await request(app).get(`/api/clients/${pacienteId}`).set(auth(origem.token))).status).toBe(403);
-    expect((await request(app).get(`/api/plans/${planoId}`).set(auth(origem.token))).status).toBe(403);
+    const planoOrigem = await request(app).get(`/api/plans/${planoId}`).set(auth(origem.token));
+    expect(planoOrigem.status).toBe(200);
+    expect(planoOrigem.body.plan).toMatchObject({
+      id: planoId,
+      status: 'archived',
+      nutritionistId: origem.user.id,
+      clientNutritionistId: destino.id,
+    });
+    expect(
+      (
+        await request(app)
+          .put(`/api/plans/${planoId}`)
+          .set(auth(origem.token))
+          .send({ name: 'Tentativa de edição' })
+      ).status,
+    ).toBe(403);
+
+    // Destino vê o paciente, mas não o cardápio antigo: começa sem plano ativo.
     const detalhe = await request(app).get(`/api/clients/${pacienteId}`).set(auth(destinoLogin.token));
     expect(detalhe.status).toBe(200);
     expect(detalhe.body.nutritionist.id).toBe(destino.id);
-    expect(detalhe.body.activePlan).toMatchObject({
+    expect(detalhe.body.activePlan).toBeNull();
+    expect(detalhe.body.plans).toEqual([]);
+    expect(detalhe.body.client.activePlan).toBeNull();
+    expect(detalhe.body.client.latestPlan).toBeNull();
+    expect((await request(app).get(`/api/plans/${planoId}`).set(auth(destinoLogin.token))).status).toBe(403);
+    const destinoPlanos = await request(app).get('/api/plans').set(auth(destinoLogin.token));
+    expect(destinoPlanos.body.plans.some((plan) => plan.id === planoId)).toBe(false);
+    const origemPlanos = await request(app).get('/api/plans').set(auth(origem.token));
+    expect(origemPlanos.body.plans.find((plan) => plan.id === planoId)).toMatchObject({
       id: planoId,
-      name: 'Cardápio da nutricionista anterior',
+      status: 'archived',
+      canEdit: false,
     });
-    const planoDetalhe = await request(app).get(`/api/plans/${planoId}`).set(auth(destinoLogin.token));
-    expect(planoDetalhe.status).toBe(200);
-    expect(planoDetalhe.body.plan.name).toBe('Cardápio da nutricionista anterior');
 
     const destinoClientes = await request(app).get('/api/clients').set(auth(destinoLogin.token));
     expect(destinoClientes.body.clients.some((client) => client.id === pacienteId)).toBe(true);
@@ -738,13 +761,20 @@ describe('API — transferência de paciente entre nutricionistas', () => {
     const equipe = await request(app).get('/api/staff').set(auth(admin.token));
     expect(equipe.body.staff.find((member) => member.id === destino.id)).toMatchObject({
       clientsCount: 1,
-      activePlansCount: 1,
+      activePlansCount: 0,
     });
 
-    // O mesmo login e e-mail continuam valendo e o cadastro duplicado é bloqueado.
+    // O mesmo login e e-mail continuam valendo; o paciente fica sem plano ativo.
     const pacienteDepois = await login(pacienteEmail, 'senhaInicial123');
     expect(pacienteDepois.clientId).toBe(pacienteId);
-    expect((await request(app).get('/api/me/today').set(auth(pacienteDepois.token))).status).toBe(200);
+    const pacienteHoje = await request(app).get('/api/me/today').set(auth(pacienteDepois.token));
+    expect(pacienteHoje.status).toBe(200);
+    expect(pacienteHoje.body.plan).toBeNull();
+    expect(pacienteHoje.body.meals).toEqual([]);
+    const pacientePlano = await request(app).get('/api/me/plan').set(auth(pacienteDepois.token));
+    expect(pacientePlano.status).toBe(200);
+    expect(pacientePlano.body.plan).toBeNull();
+    expect((await request(app).get(`/api/plans/${planoId}`).set(auth(pacienteDepois.token))).status).toBe(403);
     const duplicado = await request(app)
       .post('/api/clients')
       .set(auth(destinoLogin.token))
@@ -772,6 +802,151 @@ describe('API — transferência de paciente entre nutricionistas', () => {
       .send({ nutritionistId: origem.user.id });
     expect(devolvido.status).toBe(200);
     expect(devolvido.body.client.nutritionistId).toBe(origem.user.id);
-    expect((await request(app).get(`/api/plans/${planoId}`).set(auth(origem.token))).status).toBe(200);
+    const planoOrigemDepois = await request(app).get(`/api/plans/${planoId}`).set(auth(origem.token));
+    expect(planoOrigemDepois.status).toBe(200);
+    expect(planoOrigemDepois.body.plan).toMatchObject({
+      id: planoId,
+      status: 'archived',
+      nutritionistId: origem.user.id,
+      clientNutritionistId: origem.user.id,
+    });
+    expect((await request(app).get(`/api/plans/${planoId}`).set(auth(destinoLogin.token))).status).toBe(403);
+  });
+});
+
+describe('API — troca de nutricionista pelo próprio paciente', () => {
+  it('paciente escolhe outra nutricionista no perfil sem migrar o cardápio', async () => {
+    const admin = await login('admin@nutriplano.app', 'admin123');
+    const origem = await login('nutri@nutriplano.app', 'nutri123');
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+    const destinoEmail = `perfil.destino.${stamp}@nutriplano.app`;
+    const staffCreated = await request(app)
+      .post('/api/staff')
+      .set(auth(admin.token))
+      .send({ name: 'Dra. Destino Perfil', email: destinoEmail, password: 'senhaInicial123' });
+    expect(staffCreated.status).toBe(201);
+    const destino = staffCreated.body.staff;
+    const destinoLogin = await login(destinoEmail, 'senhaInicial123');
+
+    const pacienteEmail = `perfil.paciente.${stamp}@nutriplano.app`;
+    const pacienteCriado = await request(app)
+      .post('/api/clients')
+      .set(auth(origem.token))
+      .send({
+        name: 'Paciente Perfil',
+        email: pacienteEmail,
+        password: 'senhaInicial123',
+        mealsPerDay: 5,
+      });
+    expect(pacienteCriado.status).toBe(201);
+    const pacienteId = pacienteCriado.body.client.id;
+    const pacienteLogin = await login(pacienteEmail, 'senhaInicial123');
+
+    const planoCriado = await request(app)
+      .post('/api/plans')
+      .set(auth(origem.token))
+      .send({
+        clientId: pacienteId,
+        name: 'Cardápio da responsável atual',
+        startDate: '2026-12-01',
+        mealsPerDay: 5,
+        status: 'active',
+      });
+    expect(planoCriado.status).toBe(201);
+    const planoId = planoCriado.body.plan.id;
+
+    const opcoes = await request(app).get('/api/me/nutritionists').set(auth(pacienteLogin.token));
+    expect(opcoes.status).toBe(200);
+    expect(opcoes.body.nutritionists.some((item) => item.id === destino.id)).toBe(true);
+    expect(opcoes.body.nutritionists.some((item) => item.id === origem.user.id)).toBe(false);
+    expect((await request(app).get('/api/me/nutritionists').set(auth(origem.token))).status).toBe(403);
+
+    expect(
+      (
+        await request(app)
+          .put('/api/me/nutritionist')
+          .set(auth(pacienteLogin.token))
+          .send({ nutritionistId: origem.user.id })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await request(app)
+          .put('/api/me/nutritionist')
+          .set(auth(pacienteLogin.token))
+          .send({ nutritionistId: 999999 })
+      ).status,
+    ).toBe(404);
+
+    const trocado = await request(app)
+      .put('/api/me/nutritionist')
+      .set(auth(pacienteLogin.token))
+      .send({ nutritionistId: destino.id });
+    expect(trocado.status).toBe(200);
+    expect(trocado.body).toMatchObject({
+      ok: true,
+      nutritionist: { id: destino.id, name: 'Dra. Destino Perfil' },
+    });
+
+    // O prontuário muda de responsável, mas o cardápio fica com a origem e é arquivado.
+    expect((await request(app).get(`/api/clients/${pacienteId}`).set(auth(origem.token))).status).toBe(403);
+    const planoOrigem = await request(app).get(`/api/plans/${planoId}`).set(auth(origem.token));
+    expect(planoOrigem.status).toBe(200);
+    expect(planoOrigem.body.plan).toMatchObject({
+      id: planoId,
+      status: 'archived',
+      nutritionistId: origem.user.id,
+      clientNutritionistId: destino.id,
+    });
+    expect(
+      (
+        await request(app)
+          .put(`/api/plans/${planoId}`)
+          .set(auth(origem.token))
+          .send({ status: 'active' })
+      ).status,
+    ).toBe(403);
+
+    expect((await request(app).get(`/api/plans/${planoId}`).set(auth(destinoLogin.token))).status).toBe(403);
+    const detalhe = await request(app).get(`/api/clients/${pacienteId}`).set(auth(destinoLogin.token));
+    expect(detalhe.status).toBe(200);
+    expect(detalhe.body.nutritionist.id).toBe(destino.id);
+    expect(detalhe.body.activePlan).toBeNull();
+    expect(detalhe.body.plans).toEqual([]);
+    expect(detalhe.body.client.activePlan).toBeNull();
+    expect(detalhe.body.client.latestPlan).toBeNull();
+
+    // O paciente continua com o mesmo login e fica sem plano ativo até a nova montar um novo.
+    const pacienteDepois = await login(pacienteEmail, 'senhaInicial123');
+    expect(pacienteDepois.clientId).toBe(pacienteId);
+    const pacientePlano = await request(app).get('/api/me/plan').set(auth(pacienteDepois.token));
+    expect(pacientePlano.status).toBe(200);
+    expect(pacientePlano.body.plan).toBeNull();
+    const perfil = await request(app).get(`/api/clients/${pacienteId}`).set(auth(pacienteDepois.token));
+    expect(perfil.status).toBe(200);
+    expect(perfil.body.nutritionist.id).toBe(destino.id);
+    expect(perfil.body.activePlan).toBeNull();
+    expect(perfil.body.plans).toEqual([]);
+
+    // A nova responsável já pode montar e publicar um novo cardápio para o paciente.
+    const novoPlano = await request(app)
+      .post('/api/plans')
+      .set(auth(destinoLogin.token))
+      .send({
+        clientId: pacienteId,
+        name: 'Novo cardápio da nova responsável',
+        startDate: '2026-12-25',
+        mealsPerDay: 5,
+        status: 'active',
+      });
+    expect(novoPlano.status).toBe(201);
+    const pacienteComNovoPlano = await request(app)
+      .get('/api/me/plan')
+      .set(auth(pacienteDepois.token));
+    expect(pacienteComNovoPlano.status).toBe(200);
+    expect(pacienteComNovoPlano.body.plan).toMatchObject({
+      name: 'Novo cardápio da nova responsável',
+    });
   });
 });
