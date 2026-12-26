@@ -8,12 +8,24 @@
  * server/src/repo.js), então não há banco local/snapshot em disco: os dados
  * sobrevivem a cold starts e deploys. As credenciais vêm das variáveis de
  * ambiente do Vercel (FIREBASE_SERVICE_ACCOUNT_JSON e FIREBASE_PROJECT_ID).
+ *
+ * Na Vercel, forçamos DATA_BACKEND=firestore porque o disco é efêmero.
+ * As credenciais Firebase devem estar nas variáveis de ambiente do projeto.
  */
+
+// Força Firestore na Vercel antes de qualquer import do store.js
+process.env.DATA_BACKEND = 'firestore';
+
 let appPromise = null;
 
 async function getApp() {
   if (!appPromise) {
     appPromise = (async () => {
+      // Garante seed/superadmin antes de subir o app (mesmo fluxo do index.js)
+      const { seedIfEmpty } = await import('../server/src/seed.js');
+      await seedIfEmpty();
+      const { ensureSuperadmin } = await import('../server/src/superadmin.js');
+      await ensureSuperadmin();
       const { default: app } = await import('../server/src/app.js');
       return app;
     })();
