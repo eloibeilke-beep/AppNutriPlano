@@ -19,7 +19,7 @@ import { useAuth } from '../context/AuthContext';
 
 const NAV_ITEMS = [
   { to: '/admin', label: 'Visão geral', icon: LayoutDashboard, end: true },
-  { to: '/admin/clientes', label: 'Pacientes', icon: UsersRound },
+  { to: '/admin/clientes', label: 'Pacientes', adminLabel: 'Nutricionistas', icon: UsersRound },
   { to: '/admin/cardapios', label: 'Cardápios', icon: NotebookText },
   { to: '/admin/alimentos', label: 'Alimentos', icon: Apple },
   { to: '/admin/compras', label: 'Compras', icon: ShoppingBasket },
