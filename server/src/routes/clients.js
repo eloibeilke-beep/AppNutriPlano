@@ -1,20 +1,30 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
-import { db, nowISO } from '../db.js';
 import { canAccessClient, canEditClient, requireAuth, requireStaff } from '../auth.js';
+import { AVATAR_COLORS } from '../helpers.js';
 import {
-  AVATAR_COLORS,
+  compareText,
+  createClientWithUser,
+  createMessageRecord,
+  findUserByEmail,
   getActivePlanRow,
   getClientRow,
   getPlanRow,
+  getUserById,
   getWeightRows,
   hydratePlan,
   listClientRows,
+  listMessagesByClient,
+  listPlanRows,
+  listStaffRows,
+  listUsers,
+  markMessagesRead,
   summarizeClient,
-  todayISO,
   transferClientNutritionist,
-} from '../helpers.js';
+  updateClientRecord,
+  upsertWeightLog,
+} from '../repo.js';
 import {
   ISODate,
   optionalDate,
@@ -22,7 +32,6 @@ import {
   optionalText,
   parseBody,
   parseId,
-  trimmedString,
 } from '../validate.js';
 import { buildPlanShopping, parseShoppingQuery } from '../shoppingService.js';
 
@@ -78,33 +87,35 @@ const transferClientSchema = z.object({
 router.use(requireAuth);
 
 // Lista de pacientes (nutricionista/admin)
-router.get('/', requireStaff, (req, res) => {
+router.get('/', requireStaff, async (req, res) => {
   const includeAll = req.user.role === 'admin';
-  const rows = listClientRows(req.user.id, includeAll);
-  const clients = rows.map((row) => summarizeClient(row, req.user));
+  const rows = await listClientRows(req.user.id, includeAll);
+  const clients = await Promise.all(rows.map((row) => summarizeClient(row, req.user)));
   res.json({ clients });
 });
 
 // Nutricionistas disponíveis como destino de transferência de paciente
-router.get('/nutritionists', requireStaff, (_req, res) => {
-  const nutritionists = db
-    .prepare(
-      `SELECT u.id, u.name, u.email, u.avatar_color AS avatarColor,
-              (SELECT COUNT(*) FROM clients c WHERE c.nutritionist_id = u.id) AS clientsCount
-       FROM users u
-       WHERE u.role = 'nutritionist'
-       ORDER BY u.name COLLATE NOCASE, u.id`,
-    )
-    .all();
+router.get('/nutritionists', requireStaff, async (_req, res) => {
+  const staff = await listStaffRows();
+  const nutritionists = staff
+    .filter((member) => member.role === 'nutritionist')
+    .map((member) => ({
+      id: member.id,
+      name: member.name,
+      email: member.email,
+      avatarColor: member.avatarColor,
+      clientsCount: member.clientsCount,
+    }))
+    .sort((a, b) => compareText(a.name, b.name) || a.id - b.id);
   res.json({ nutritionists });
 });
 
 // Cria paciente + usuário de acesso
-router.post('/', requireStaff, (req, res) => {
+router.post('/', requireStaff, async (req, res) => {
   const data = parseBody(createClientSchema, req, res);
   if (!data) return;
 
-  const existing = db.prepare('SELECT id, role FROM users WHERE lower(email) = ?').get(data.email);
+  const existing = await findUserByEmail(data.email);
   if (existing) {
     return res.status(409).json({
       error:
@@ -114,88 +125,53 @@ router.post('/', requireStaff, (req, res) => {
     });
   }
 
-  const created = db.transaction(() => {
-    const now = nowISO();
-    const userCount = db.prepare('SELECT COUNT(*) AS total FROM users').get().total;
-    const color = AVATAR_COLORS[userCount % AVATAR_COLORS.length];
-    const passwordHash = bcrypt.hashSync(data.password, 10);
-    const userResult = db
-      .prepare(
-        `INSERT INTO users (name, email, password_hash, role, avatar_color, created_at)
-         VALUES (?, ?, ?, 'client', ?, ?)`,
-      )
-      .run(data.name, data.email, passwordHash, color, now);
-    const clientResult = db
-      .prepare(
-        `INSERT INTO clients
-         (user_id, nutritionist_id, phone, birth_date, sex, height_cm, goal, activity_level,
-          meals_per_day, restrictions, notes, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        userResult.lastInsertRowid,
-        req.user.id,
-        data.phone,
-        data.birthDate,
-        data.sex || null,
-        data.heightCm,
-        data.goal,
-        data.activityLevel || null,
-        data.mealsPerDay,
-        data.restrictions,
-        data.notes,
-        data.status || 'onboarding',
-        now,
-      );
-    const clientId = Number(clientResult.lastInsertRowid);
-    if (data.initialWeightKg != null) {
-      db.prepare(
-        `INSERT INTO weight_logs (client_id, date, weight_kg, notes, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
-      ).run(clientId, todayISO(), data.initialWeightKg, 'Peso inicial', now);
-    }
-    return clientId;
-  })();
+  const userCount = (await listUsers()).length;
+  const color = AVATAR_COLORS[userCount % AVATAR_COLORS.length];
+  const passwordHash = bcrypt.hashSync(data.password, 10);
+  const clientId = await createClientWithUser({
+    name: data.name,
+    email: data.email,
+    passwordHash,
+    avatarColor: color,
+    nutritionistId: req.user.id,
+    fields: data,
+    initialWeightKg: data.initialWeightKg,
+  });
 
-  const row = getClientRow(created);
-  return res.status(201).json({ client: summarizeClient(row, req.user) });
+  const row = await getClientRow(clientId);
+  return res.status(201).json({ client: await summarizeClient(row, req.user) });
 });
 
 // Detalhe do paciente
-router.get('/:id', (req, res) => {
+router.get('/:id', async (req, res) => {
   const clientId = parseId(req.params.id);
   if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
-  const row = getClientRow(clientId);
+  const row = await getClientRow(clientId);
   if (!row) return res.status(404).json({ error: 'Paciente não encontrado.' });
   if (!canAccessClient(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
 
-  const activeRow = getActivePlanRow(
+  const activeRow = await getActivePlanRow(
     clientId,
     req.user.role === 'nutritionist' ? req.user.id : null,
   );
-  const activePlan = activeRow ? hydratePlan(activeRow.id) : null;
+  const activePlan = activeRow ? await hydratePlan(activeRow.id) : null;
 
   let planRows;
   if (req.user.role === 'admin') {
-    planRows = db
-      .prepare(
-        `SELECT id FROM plans WHERE client_id = ? AND status != 'archived'
-         ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, updated_at DESC`,
-      )
-      .all(clientId);
+    planRows = (await listPlanRows(clientId, null, true)).filter(
+      (plan) => plan.status !== 'archived',
+    );
   } else if (req.user.role === 'nutritionist') {
     // A nova responsável não vê os cardápios que ficaram no histórico da anterior.
-    planRows = db
-      .prepare(
-        `SELECT id FROM plans WHERE client_id = ? AND nutritionist_id = ? AND status != 'archived'
-         ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, updated_at DESC`,
-      )
-      .all(clientId, req.user.id);
+    planRows = (await listPlanRows(clientId, req.user.id, false)).filter(
+      (plan) => plan.nutritionistId === req.user.id && plan.status !== 'archived',
+    );
   } else {
-    planRows = activeRow ? [{ id: activeRow.id }] : [];
+    planRows = activeRow ? [activeRow] : [];
   }
-  const plans = planRows
-    .map((r) => hydratePlan(r.id))
+  const plans = (
+    await Promise.all(planRows.map((planRow) => hydratePlan(planRow.id)))
+  )
     .filter(Boolean)
     .map((plan) => ({
       id: plan.id,
@@ -209,37 +185,38 @@ router.get('/:id', (req, res) => {
       updatedAt: plan.updatedAt,
     }));
 
-  const nutritionist = db
-    .prepare('SELECT id, name, email, avatar_color AS avatarColor FROM users WHERE id = ?')
-    .get(row.nutritionistId);
+  const nutritionistRow = await getUserById(row.nutritionistId);
+  const nutritionist = nutritionistRow
+    ? {
+        id: nutritionistRow.id,
+        name: nutritionistRow.name,
+        email: nutritionistRow.email,
+        avatarColor: nutritionistRow.avatarColor || 'emerald',
+      }
+    : null;
 
   res.json({
-    client: summarizeClient(row, req.user),
+    client: await summarizeClient(row, req.user),
     activePlan,
     plans,
-    weights: getWeightRows(clientId),
-    nutritionist: nutritionist ?? null,
+    weights: await getWeightRows(clientId),
+    nutritionist,
   });
 });
 
 // Transfere o paciente para outra nutricionista sem migrar o cardápio
-router.post('/:id/transfer', requireStaff, (req, res) => {
+router.post('/:id/transfer', requireStaff, async (req, res) => {
   const clientId = parseId(req.params.id);
   if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
-  const row = getClientRow(clientId);
+  const row = await getClientRow(clientId);
   if (!row) return res.status(404).json({ error: 'Paciente não encontrado.' });
   if (!canEditClient(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
 
   const data = parseBody(transferClientSchema, req, res);
   if (!data) return;
 
-  const target = db
-    .prepare(
-      `SELECT id, name, email, avatar_color AS avatarColor FROM users
-       WHERE id = ? AND role = 'nutritionist'`,
-    )
-    .get(data.nutritionistId);
-  if (!target) {
+  const target = await getUserById(data.nutritionistId);
+  if (!target || target.role !== 'nutritionist') {
     return res.status(404).json({ error: 'Selecione uma nutricionista de destino válida.' });
   }
   if (target.id === row.nutritionistId) {
@@ -248,11 +225,11 @@ router.post('/:id/transfer', requireStaff, (req, res) => {
 
   // O cardápio não acompanha a troca: o ativo é arquivado e permanece com a
   // nutricionista anterior; a nova responsável começa sem plano ativo.
-  transferClientNutritionist(clientId, target.id);
+  await transferClientNutritionist(clientId, target.id);
 
-  const updated = getClientRow(clientId);
+  const updated = await getClientRow(clientId);
   res.json({
-    client: summarizeClient(updated, req.user),
+    client: await summarizeClient(updated, req.user),
     nutritionist: {
       id: target.id,
       name: target.name,
@@ -263,50 +240,30 @@ router.post('/:id/transfer', requireStaff, (req, res) => {
 });
 
 // Atualiza dados cadastrais do paciente
-router.put('/:id', (req, res) => {
+router.put('/:id', async (req, res) => {
   const clientId = parseId(req.params.id);
   if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
-  const row = getClientRow(clientId);
+  const row = await getClientRow(clientId);
   if (!row) return res.status(404).json({ error: 'Paciente não encontrado.' });
   if (!canEditClient(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
 
   const data = parseBody(updateClientSchema, req, res);
   if (!data) return;
 
-  const emailOwner = db
-    .prepare('SELECT id FROM users WHERE lower(email) = ? AND id != ?')
-    .get(data.email, row.userId);
-  if (emailOwner) return res.status(409).json({ error: 'Já existe uma conta com este e-mail.' });
+  const emailOwner = await findUserByEmail(data.email);
+  if (emailOwner && emailOwner.id !== row.userId) {
+    return res.status(409).json({ error: 'Já existe uma conta com este e-mail.' });
+  }
 
-  db.transaction(() => {
-    db.prepare('UPDATE users SET name = ?, email = ? WHERE id = ?').run(data.name, data.email, row.userId);
-    db.prepare(
-      `UPDATE clients SET phone = ?, birth_date = ?, sex = ?, height_cm = ?, goal = ?,
-         activity_level = ?, meals_per_day = ?, restrictions = ?, notes = ?, status = ?
-       WHERE id = ?`,
-    ).run(
-      data.phone,
-      data.birthDate,
-      data.sex || null,
-      data.heightCm,
-      data.goal,
-      data.activityLevel || null,
-      data.mealsPerDay,
-      data.restrictions,
-      data.notes,
-      data.status || row.status,
-      clientId,
-    );
-  })();
-
-  res.json({ client: summarizeClient(getClientRow(clientId), req.user) });
+  await updateClientRecord(row, data);
+  res.json({ client: await summarizeClient(await getClientRow(clientId), req.user) });
 });
 
 // Lista de compras do paciente (plano ativo ou plano informado)
-router.get('/:id/shopping', (req, res) => {
+router.get('/:id/shopping', async (req, res) => {
   const clientId = parseId(req.params.id);
   if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
-  const row = getClientRow(clientId);
+  const row = await getClientRow(clientId);
   if (!row) return res.status(404).json({ error: 'Paciente não encontrado.' });
   if (!canAccessClient(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
 
@@ -317,7 +274,7 @@ router.get('/:id/shopping', (req, res) => {
   if (req.query.planId) {
     const planId = parseId(req.query.planId);
     if (!planId) return res.status(400).json({ error: 'Plano inválido.' });
-    planRow = getPlanRow(planId);
+    planRow = await getPlanRow(planId);
     if (!planRow || planRow.clientId !== clientId) {
       return res.status(404).json({ error: 'Cardápio não encontrado para este paciente.' });
     }
@@ -328,7 +285,7 @@ router.get('/:id/shopping', (req, res) => {
       return res.status(403).json({ error: 'Acesso negado.' });
     }
   } else {
-    planRow = getActivePlanRow(
+    planRow = await getActivePlanRow(
       clientId,
       req.user.role === 'nutritionist' ? req.user.id : null,
     );
@@ -337,34 +294,30 @@ router.get('/:id/shopping', (req, res) => {
     }
   }
 
-  const shopping = buildPlanShopping(planRow.id, { startDate: query.startDate, days: query.days });
+  const shopping = await buildPlanShopping(planRow.id, {
+    startDate: query.startDate,
+    days: query.days,
+  });
   res.json(shopping);
 });
 
 // ---------- Mensagens / orientações ----------
 
-router.get('/:id/messages', (req, res) => {
+router.get('/:id/messages', async (req, res) => {
   const clientId = parseId(req.params.id);
   if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
-  const row = getClientRow(clientId);
+  const row = await getClientRow(clientId);
   if (!row) return res.status(404).json({ error: 'Paciente não encontrado.' });
   if (!canAccessClient(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
 
-  const messages = db
-    .prepare(
-      `SELECT m.id, m.client_id AS clientId, m.sender_id AS senderId, u.name AS senderName,
-              u.role AS senderRole, m.body, m.created_at AS createdAt, m.read_at AS readAt
-       FROM messages m JOIN users u ON u.id = m.sender_id
-       WHERE m.client_id = ? ORDER BY m.created_at ASC, m.id ASC`,
-    )
-    .all(clientId);
+  const messages = await listMessagesByClient(clientId);
   res.json({ messages });
 });
 
-router.post('/:id/messages', (req, res) => {
+router.post('/:id/messages', async (req, res) => {
   const clientId = parseId(req.params.id);
   if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
-  const row = getClientRow(clientId);
+  const row = await getClientRow(clientId);
   if (!row) return res.status(404).json({ error: 'Paciente não encontrado.' });
   if (!canAccessClient(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
 
@@ -374,51 +327,36 @@ router.post('/:id/messages', (req, res) => {
   const data = parseBody(schema, req, res);
   if (!data) return;
 
-  const now = nowISO();
-  const result = db
-    .prepare('INSERT INTO messages (client_id, sender_id, body, created_at) VALUES (?, ?, ?, ?)')
-    .run(clientId, req.user.id, data.body, now);
-  const message = db
-    .prepare(
-      `SELECT m.id, m.client_id AS clientId, m.sender_id AS senderId, u.name AS senderName,
-              u.role AS senderRole, m.body, m.created_at AS createdAt, m.read_at AS readAt
-       FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.id = ?`,
-    )
-    .get(result.lastInsertRowid);
+  const message = await createMessageRecord(row, req.user, data.body);
   res.status(201).json({ message });
 });
 
-router.post('/:id/messages/read', (req, res) => {
+router.post('/:id/messages/read', async (req, res) => {
   const clientId = parseId(req.params.id);
   if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
-  const row = getClientRow(clientId);
+  const row = await getClientRow(clientId);
   if (!row) return res.status(404).json({ error: 'Paciente não encontrado.' });
   if (!canAccessClient(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
 
-  const info = db
-    .prepare(
-      `UPDATE messages SET read_at = ?
-       WHERE client_id = ? AND sender_id != ? AND read_at IS NULL`,
-    )
-    .run(nowISO(), clientId, req.user.id);
-  res.json({ updated: info.changes });
+  const updated = await markMessagesRead(clientId, req.user.id);
+  res.json({ updated });
 });
 
 // ---------- Evolução / medidas ----------
 
-router.get('/:id/weights', (req, res) => {
+router.get('/:id/weights', async (req, res) => {
   const clientId = parseId(req.params.id);
   if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
-  const row = getClientRow(clientId);
+  const row = await getClientRow(clientId);
   if (!row) return res.status(404).json({ error: 'Paciente não encontrado.' });
   if (!canAccessClient(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
-  res.json({ weights: getWeightRows(clientId) });
+  res.json({ weights: await getWeightRows(clientId) });
 });
 
-router.post('/:id/weights', (req, res) => {
+router.post('/:id/weights', async (req, res) => {
   const clientId = parseId(req.params.id);
   if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
-  const row = getClientRow(clientId);
+  const row = await getClientRow(clientId);
   if (!row) return res.status(404).json({ error: 'Paciente não encontrado.' });
   if (!canAccessClient(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
 
@@ -431,14 +369,8 @@ router.post('/:id/weights', (req, res) => {
   const data = parseBody(schema, req, res);
   if (!data) return;
 
-  db.prepare(
-    `INSERT INTO weight_logs (client_id, date, weight_kg, waist_cm, notes, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(client_id, date) DO UPDATE SET
-       weight_kg = excluded.weight_kg, waist_cm = excluded.waist_cm, notes = excluded.notes`,
-  ).run(clientId, data.date, data.weightKg, data.waistCm, data.notes, nowISO());
-
-  res.status(201).json({ weights: getWeightRows(clientId) });
+  const weights = await upsertWeightLog(clientId, data);
+  res.status(201).json({ weights });
 });
 
 export default router;

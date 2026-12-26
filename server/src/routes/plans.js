@@ -1,16 +1,38 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { db, nowISO } from '../db.js';
 import { requireAuth, requireStaff } from '../auth.js';
+import { slotTitle } from '../helpers.js';
 import {
+  createMealItemRecord,
+  createMealOptionRecord,
+  createMealRecord,
+  createOptionItemRecord,
+  createPlanForClient,
+  deleteMealCascade,
+  deleteMealItemRecord,
+  deleteMealOptionCascade,
+  deleteOptionItemRecord,
+  deletePlanCascade,
   getClientRow,
   getFoodRow,
+  getItemRow,
+  getMealRow,
+  getOptionItemRow,
+  getOptionRow,
   getPlanRow,
   hydratePlan,
+  listPlanItemsRaw,
+  listPlanMealsRaw,
+  listPlanOptionsRaw,
   listPlanRows,
-  slotTitle,
+  slotHasOptions,
   touchPlan,
-} from '../helpers.js';
+  updateMealItemRecord,
+  updateMealOptionRecord,
+  updateMealRecord,
+  updateOptionItemRecord,
+  updatePlanRecord,
+} from '../repo.js';
 import { SLOT_META, isValidMealsPerDay, slotsFor } from '../mealSlots.js';
 import {
   ISODate,
@@ -86,10 +108,10 @@ function planSummary(plan, user) {
 }
 
 /** Middleware que carrega o plano e valida permissão de edição. */
-function loadEditablePlan(req, res, next) {
+async function loadEditablePlan(req, res, next) {
   const planId = parseId(req.params.id);
   if (!planId) return res.status(400).json({ error: 'Cardápio inválido.' });
-  const row = getPlanRow(planId);
+  const row = await getPlanRow(planId);
   if (!row) return res.status(404).json({ error: 'Cardápio não encontrado.' });
   if (!canEditPlan(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
   req.planRow = row;
@@ -97,12 +119,12 @@ function loadEditablePlan(req, res, next) {
   return next();
 }
 
-function loadMeal(req, res, next) {
+async function loadMeal(req, res, next) {
   const mealId = parseId(req.params.mealId);
   if (!mealId) return res.status(400).json({ error: 'Refeição inválida.' });
-  const meal = db.prepare('SELECT * FROM plan_meals WHERE id = ?').get(mealId);
+  const meal = await getMealRow(mealId);
   if (!meal) return res.status(404).json({ error: 'Refeição não encontrada.' });
-  const planRow = getPlanRow(meal.plan_id);
+  const planRow = await getPlanRow(meal.planId);
   if (!planRow || !canEditPlan(req.user, planRow)) return res.status(403).json({ error: 'Acesso negado.' });
   req.meal = meal;
   req.planRow = planRow;
@@ -110,13 +132,13 @@ function loadMeal(req, res, next) {
   return next();
 }
 
-function loadItem(req, res, next) {
+async function loadItem(req, res, next) {
   const itemId = parseId(req.params.itemId);
   if (!itemId) return res.status(400).json({ error: 'Item inválido.' });
-  const item = db.prepare('SELECT * FROM plan_meal_items WHERE id = ?').get(itemId);
+  const item = await getItemRow(itemId);
   if (!item) return res.status(404).json({ error: 'Item não encontrado.' });
-  const meal = db.prepare('SELECT * FROM plan_meals WHERE id = ?').get(item.meal_id);
-  const planRow = meal ? getPlanRow(meal.plan_id) : null;
+  const meal = await getMealRow(item.mealId);
+  const planRow = meal ? await getPlanRow(meal.planId) : null;
   if (!planRow || !canEditPlan(req.user, planRow)) return res.status(403).json({ error: 'Acesso negado.' });
   req.item = item;
   req.meal = meal;
@@ -125,12 +147,12 @@ function loadItem(req, res, next) {
   return next();
 }
 
-function loadOption(req, res, next) {
+async function loadOption(req, res, next) {
   const optionId = parseId(req.params.optionId);
   if (!optionId) return res.status(400).json({ error: 'Opção inválida.' });
-  const option = db.prepare('SELECT * FROM plan_meal_options WHERE id = ?').get(optionId);
+  const option = await getOptionRow(optionId);
   if (!option) return res.status(404).json({ error: 'Opção não encontrada.' });
-  const planRow = getPlanRow(option.plan_id);
+  const planRow = await getPlanRow(option.planId);
   if (!planRow || !canEditPlan(req.user, planRow)) return res.status(403).json({ error: 'Acesso negado.' });
   req.option = option;
   req.planRow = planRow;
@@ -138,13 +160,13 @@ function loadOption(req, res, next) {
   return next();
 }
 
-function loadOptionItem(req, res, next) {
+async function loadOptionItem(req, res, next) {
   const itemId = parseId(req.params.itemId);
   if (!itemId) return res.status(400).json({ error: 'Item inválido.' });
-  const item = db.prepare('SELECT * FROM plan_meal_option_items WHERE id = ?').get(itemId);
+  const item = await getOptionItemRow(itemId);
   if (!item) return res.status(404).json({ error: 'Item não encontrado.' });
-  const option = db.prepare('SELECT * FROM plan_meal_options WHERE id = ?').get(item.option_id);
-  const planRow = option ? getPlanRow(option.plan_id) : null;
+  const option = await getOptionRow(item.optionId);
+  const planRow = option ? await getPlanRow(option.planId) : null;
   if (!planRow || !canEditPlan(req.user, planRow)) return res.status(403).json({ error: 'Acesso negado.' });
   req.optionItem = item;
   req.option = option;
@@ -153,74 +175,30 @@ function loadOptionItem(req, res, next) {
   return next();
 }
 
-/**
- * Garante uma refeição "container" (plan_meals) para cada dia da semana no
- * horário informado. O id dessa refeição é usado para registrar conclusões do
- * paciente mesmo quando o conteúdo vem de uma opção escolhida por ele.
- */
-function ensureSlotContainers(planId, slot) {
-  const meta = SLOT_META[slot];
-  const existing = new Set(
-    db
-      .prepare('SELECT weekday FROM plan_meals WHERE plan_id = ? AND slot = ?')
-      .all(planId, slot)
-      .map((row) => row.weekday),
-  );
-  const insert = db.prepare(
-    `INSERT INTO plan_meals (plan_id, weekday, slot, title, time, guidance, sort_order)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  );
-  for (let weekday = 0; weekday < 7; weekday += 1) {
-    if (existing.has(weekday)) continue;
-    insert.run(planId, weekday, slot, meta.label, meta.defaultTime, '', meta.sort);
-  }
-}
-
-/** Remove containers vazios criados automaticamente quando o slot deixa de ter opções. */
-function removeOrphanOptionContainers(planId, slot) {
-  const remaining = db
-    .prepare('SELECT COUNT(*) AS total FROM plan_meal_options WHERE plan_id = ? AND slot = ?')
-    .get(planId, slot).total;
-  if (remaining > 0) return;
-  const meta = SLOT_META[slot];
-  db.prepare(
-    `DELETE FROM plan_meals
-     WHERE plan_id = ? AND slot = ? AND title = ? AND time = ?
-       AND (guidance IS NULL OR guidance = '')
-       AND NOT EXISTS (SELECT 1 FROM plan_meal_items pmi WHERE pmi.meal_id = plan_meals.id)`,
-  ).run(planId, slot, meta.label, meta.defaultTime);
-}
-
-function slotHasOptions(planId, slot) {
-  return Boolean(
-    db
-      .prepare('SELECT 1 FROM plan_meal_options WHERE plan_id = ? AND slot = ? LIMIT 1')
-      .get(planId, slot),
-  );
-}
-
 const OPTIONS_LOCK_MESSAGE =
   'Esta refeição tem opções definidas. Edite ou remova as opções para alterar os alimentos dela.';
 
 // ---------- Planos ----------
 
-router.get('/', requireStaff, (req, res) => {
+router.get('/', requireStaff, async (req, res) => {
   let clientId = null;
   if (req.query.clientId != null) {
     clientId = parseId(req.query.clientId);
     if (!clientId) return res.status(400).json({ error: 'Paciente inválido.' });
   }
-  const rows = listPlanRows(clientId, req.user.id, req.user.role === 'admin');
-  const plans = rows
-    .map((row) => {
-      const plan = hydratePlan(row.id);
-      return plan ? planSummary(plan, req.user) : null;
-    })
-    .filter(Boolean);
+  const rows = await listPlanRows(clientId, req.user.id, req.user.role === 'admin');
+  const plans = (
+    await Promise.all(
+      rows.map(async (row) => {
+        const plan = await hydratePlan(row.id);
+        return plan ? planSummary(plan, req.user) : null;
+      }),
+    )
+  ).filter(Boolean);
   res.json({ plans });
 });
 
-router.post('/', requireStaff, (req, res) => {
+router.post('/', requireStaff, async (req, res) => {
   const schema = z.object({
     clientId: z.coerce.number().int('Paciente inválido.').positive('Selecione um paciente.'),
     name: z.string().trim().min(2, 'Informe um nome para o cardápio.').max(120),
@@ -232,53 +210,26 @@ router.post('/', requireStaff, (req, res) => {
   const data = parseBody(schema, req, res);
   if (!data) return;
 
-  const clientRow = getClientRow(data.clientId);
+  const clientRow = await getClientRow(data.clientId);
   if (!clientRow) return res.status(404).json({ error: 'Paciente não encontrado.' });
   if (req.user.role !== 'admin' && clientRow.nutritionistId !== req.user.id) {
     return res.status(403).json({ error: 'Acesso negado.' });
   }
 
-  const planId = db.transaction(() => {
-    const now = nowISO();
-    if (data.status === 'active') {
-      db.prepare(
-        `UPDATE plans SET status = 'archived', updated_at = ? WHERE client_id = ? AND status = 'active'`,
-      ).run(now, clientRow.id);
-      db.prepare(`UPDATE clients SET status = 'active' WHERE id = ?`).run(clientRow.id);
-    }
-    db.prepare('UPDATE clients SET meals_per_day = ? WHERE id = ?').run(data.mealsPerDay, clientRow.id);
-    const result = db
-      .prepare(
-        `INSERT INTO plans (client_id, nutritionist_id, name, start_date, status, meals_per_day, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        clientRow.id,
-        clientRow.nutritionistId,
-        data.name,
-        data.startDate,
-        data.status,
-        data.mealsPerDay,
-        data.notes,
-        now,
-        now,
-      );
-    return Number(result.lastInsertRowid);
-  })();
-
-  res.status(201).json({ plan: hydratePlan(planId) });
+  const planId = await createPlanForClient(clientRow, data);
+  res.status(201).json({ plan: await hydratePlan(planId) });
 });
 
-router.get('/:id', (req, res) => {
+router.get('/:id', async (req, res) => {
   const planId = parseId(req.params.id);
   if (!planId) return res.status(400).json({ error: 'Cardápio inválido.' });
-  const row = getPlanRow(planId);
+  const row = await getPlanRow(planId);
   if (!row) return res.status(404).json({ error: 'Cardápio não encontrado.' });
   if (!canReadPlan(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
-  res.json({ plan: hydratePlan(planId) });
+  res.json({ plan: await hydratePlan(planId) });
 });
 
-router.put('/:id', loadEditablePlan, (req, res) => {
+router.put('/:id', loadEditablePlan, async (req, res) => {
   const schema = z.object({
     name: z.string().trim().min(2, 'Informe um nome para o cardápio.').max(120).optional(),
     startDate: ISODate.optional(),
@@ -291,65 +242,27 @@ router.put('/:id', loadEditablePlan, (req, res) => {
 
   const current = req.planRow;
   const newMealsPerDay = data.mealsPerDay ?? current.mealsPerDay;
-  const newStatus = data.status ?? current.status;
-  let removedMeals = 0;
+  if (!isValidMealsPerDay(newMealsPerDay)) {
+    return res.status(400).json({ error: 'Configuração de refeições inválida.' });
+  }
 
-  db.transaction(() => {
-    const now = nowISO();
-
-    if (!isValidMealsPerDay(newMealsPerDay)) throw new Error('Configuração de refeições inválida.');
-    if (newMealsPerDay !== current.mealsPerDay) {
-      const allowed = slotsFor(newMealsPerDay);
-      const placeholders = allowed.map(() => '?').join(', ');
-      // Slots removidos perdem também as opções e as escolhas dos pacientes.
-      db.prepare(`DELETE FROM plan_meal_options WHERE plan_id = ? AND slot NOT IN (${placeholders})`).run(
-        current.id,
-        ...allowed,
-      );
-      const info = db
-        .prepare(`DELETE FROM plan_meals WHERE plan_id = ? AND slot NOT IN (${placeholders})`)
-        .run(current.id, ...allowed);
-      removedMeals = info.changes;
-      db.prepare('UPDATE clients SET meals_per_day = ? WHERE id = ?').run(newMealsPerDay, current.clientId);
-    }
-
-    if (newStatus === 'active' && current.status !== 'active') {
-      db.prepare(
-        `UPDATE plans SET status = 'archived', updated_at = ? WHERE client_id = ? AND status = 'active' AND id != ?`,
-      ).run(now, current.clientId, current.id);
-      db.prepare(`UPDATE clients SET status = 'active' WHERE id = ?`).run(current.clientId);
-    }
-
-    db.prepare(
-      `UPDATE plans SET name = ?, start_date = ?, meals_per_day = ?, notes = ?, status = ?, updated_at = ?
-       WHERE id = ?`,
-    ).run(
-      data.name ?? current.name,
-      data.startDate ?? current.startDate,
-      newMealsPerDay,
-      data.notes ?? current.notes,
-      newStatus,
-      now,
-      current.id,
-    );
-  })();
-
-  res.json({ plan: hydratePlan(current.id), removedMeals });
+  const { removedMeals } = await updatePlanRecord(current, data);
+  res.json({ plan: await hydratePlan(current.id), removedMeals });
 });
 
-router.delete('/:id', loadEditablePlan, (req, res) => {
+router.delete('/:id', loadEditablePlan, async (req, res) => {
   if (req.planRow.status === 'active') {
     return res.status(409).json({
       error: 'Não é possível excluir um cardápio ativo. Arquive-o ou ative outro cardápio antes.',
     });
   }
-  db.prepare('DELETE FROM plans WHERE id = ?').run(req.planId);
+  await deletePlanCascade(req.planId);
   res.json({ ok: true });
 });
 
 // ---------- Refeições ----------
 
-router.post('/:id/meals', loadEditablePlan, (req, res) => {
+router.post('/:id/meals', loadEditablePlan, async (req, res) => {
   const schema = z.object({
     weekday: z.coerce.number().int('Dia da semana inválido.').min(0).max(6),
     slot: z.enum(SLOT_KEYS, { message: 'Horário de refeição inválido.' }),
@@ -366,38 +279,26 @@ router.post('/:id/meals', loadEditablePlan, (req, res) => {
       error: `O horário "${slotTitle(data.slot)}" não faz parte da configuração de ${req.planRow.mealsPerDay} refeições por dia.`,
     });
   }
-  if (slotHasOptions(req.planId, data.slot)) {
+  if (await slotHasOptions(req.planId, data.slot)) {
     return res.status(409).json({
       error: 'Esta refeição já tem opções definidas. Edite as opções em "Opções do paciente".',
     });
   }
-  const existing = db
-    .prepare('SELECT id FROM plan_meals WHERE plan_id = ? AND weekday = ? AND slot = ?')
-    .get(req.planId, data.weekday, data.slot);
+  const meals = await listPlanMealsRaw(req.planId);
+  const existing = meals.find(
+    (meal) => meal.weekday === data.weekday && meal.slot === data.slot,
+  );
   if (existing) {
     return res.status(409).json({ error: 'Já existe uma refeição neste horário para este dia.' });
   }
 
   const meta = SLOT_META[data.slot];
-  const result = db
-    .prepare(
-      `INSERT INTO plan_meals (plan_id, weekday, slot, title, time, guidance, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      req.planId,
-      data.weekday,
-      data.slot,
-      data.title || meta.label,
-      data.time || meta.defaultTime,
-      data.guidance || '',
-      meta.sort,
-    );
-  const plan = touchPlan(req.planId);
-  res.status(201).json({ plan, mealId: Number(result.lastInsertRowid) });
+  const mealId = await createMealRecord(req.planId, data, meta);
+  const plan = await touchPlan(req.planId);
+  res.status(201).json({ plan, mealId });
 });
 
-router.put('/meals/:mealId', loadMeal, (req, res) => {
+router.put('/meals/:mealId', loadMeal, async (req, res) => {
   const schema = z.object({
     title: z.string().trim().min(1, 'Informe um título para a refeição.').max(80).optional(),
     time: z.string().regex(TIME_RE, 'Horário inválido. Use HH:MM.').optional(),
@@ -405,29 +306,24 @@ router.put('/meals/:mealId', loadMeal, (req, res) => {
   });
   const data = parseBody(schema, req, res);
   if (!data) return;
-  if (slotHasOptions(req.planId, req.meal.slot)) {
+  if (await slotHasOptions(req.planId, req.meal.slot)) {
     return res.status(409).json({ error: OPTIONS_LOCK_MESSAGE });
   }
-  db.prepare('UPDATE plan_meals SET title = ?, time = ?, guidance = ? WHERE id = ?').run(
-    data.title ?? req.meal.title,
-    data.time ?? req.meal.time,
-    data.guidance ?? req.meal.guidance ?? '',
-    req.meal.id,
-  );
-  res.json({ plan: touchPlan(req.planId) });
+  await updateMealRecord(req.meal, data);
+  res.json({ plan: await touchPlan(req.planId) });
 });
 
-router.delete('/meals/:mealId', loadMeal, (req, res) => {
-  if (slotHasOptions(req.planId, req.meal.slot)) {
+router.delete('/meals/:mealId', loadMeal, async (req, res) => {
+  if (await slotHasOptions(req.planId, req.meal.slot)) {
     return res.status(409).json({ error: OPTIONS_LOCK_MESSAGE });
   }
-  db.prepare('DELETE FROM plan_meals WHERE id = ?').run(req.meal.id);
-  res.json({ plan: touchPlan(req.planId) });
+  await deleteMealCascade(req.meal);
+  res.json({ plan: await touchPlan(req.planId) });
 });
 
 // ---------- Itens da refeição ----------
 
-router.post('/meals/:mealId/items', loadMeal, (req, res) => {
+router.post('/meals/:mealId/items', loadMeal, async (req, res) => {
   const schema = z.object({
     foodId: z.coerce.number().int('Alimento inválido.').positive('Selecione um alimento.'),
     amountG: z.coerce
@@ -438,22 +334,17 @@ router.post('/meals/:mealId/items', loadMeal, (req, res) => {
   });
   const data = parseBody(schema, req, res);
   if (!data) return;
-  if (slotHasOptions(req.planId, req.meal.slot)) {
+  if (await slotHasOptions(req.planId, req.meal.slot)) {
     return res.status(409).json({ error: OPTIONS_LOCK_MESSAGE });
   }
-  const food = getFoodRow(data.foodId);
+  const food = await getFoodRow(data.foodId);
   if (!food) return res.status(404).json({ error: 'Alimento não encontrado.' });
 
-  const maxOrder = db
-    .prepare('SELECT COALESCE(MAX(sort_order), 0) AS maxOrder FROM plan_meal_items WHERE meal_id = ?')
-    .get(req.meal.id).maxOrder;
-  db.prepare(
-    `INSERT INTO plan_meal_items (meal_id, food_id, amount_g, note, sort_order) VALUES (?, ?, ?, ?, ?)`,
-  ).run(req.meal.id, data.foodId, data.amountG, data.note, maxOrder + 1);
-  res.status(201).json({ plan: touchPlan(req.planId), mealId: req.meal.id });
+  await createMealItemRecord(req.meal, data);
+  res.status(201).json({ plan: await touchPlan(req.planId), mealId: req.meal.id });
 });
 
-router.put('/items/:itemId', loadItem, (req, res) => {
+router.put('/items/:itemId', loadItem, async (req, res) => {
   const schema = z.object({
     amountG: z.coerce
       .number({ message: 'Quantidade inválida.' })
@@ -463,40 +354,37 @@ router.put('/items/:itemId', loadItem, (req, res) => {
   });
   const data = parseBody(schema, req, res);
   if (!data) return;
-  if (slotHasOptions(req.planId, req.meal.slot)) {
+  if (await slotHasOptions(req.planId, req.meal.slot)) {
     return res.status(409).json({ error: OPTIONS_LOCK_MESSAGE });
   }
-  db.prepare('UPDATE plan_meal_items SET amount_g = ?, note = ? WHERE id = ?').run(
-    data.amountG,
-    data.note ?? req.item.note ?? '',
-    req.item.id,
-  );
-  res.json({ plan: touchPlan(req.planId) });
+  await updateMealItemRecord(req.item, data);
+  res.json({ plan: await touchPlan(req.planId) });
 });
 
-router.delete('/items/:itemId', loadItem, (req, res) => {
-  if (slotHasOptions(req.planId, req.meal.slot)) {
+router.delete('/items/:itemId', loadItem, async (req, res) => {
+  if (await slotHasOptions(req.planId, req.meal.slot)) {
     return res.status(409).json({ error: OPTIONS_LOCK_MESSAGE });
   }
-  db.prepare('DELETE FROM plan_meal_items WHERE id = ?').run(req.item.id);
-  res.json({ plan: touchPlan(req.planId) });
+  await deleteMealItemRecord(req.item);
+  res.json({ plan: await touchPlan(req.planId) });
 });
 
 // ---------- Opções de refeição (a nutricionista define; o paciente escolhe) ----------
 
 const MAX_OPTIONS_PER_SLOT = 12;
 
-function optionDuplicate(planId, slot, title, ignoreId = null) {
-  const row = db
-    .prepare(
-      `SELECT id FROM plan_meal_options
-       WHERE plan_id = ? AND slot = ? AND lower(title) = lower(?) AND id != ?`,
-    )
-    .get(planId, slot, title, ignoreId ?? -1);
-  return Boolean(row);
+async function optionDuplicate(planId, slot, title, ignoreId = null) {
+  const options = await listPlanOptionsRaw(planId);
+  const target = String(title || '').trim().toLowerCase();
+  return options.some(
+    (option) =>
+      option.slot === slot &&
+      option.id !== Number(ignoreId ?? -1) &&
+      String(option.title || '').trim().toLowerCase() === target,
+  );
 }
 
-router.post('/:id/options', loadEditablePlan, (req, res) => {
+router.post('/:id/options', loadEditablePlan, async (req, res) => {
   const schema = z.object({
     slot: z.enum(SLOT_KEYS, { message: 'Horário de refeição inválido.' }),
     title: z.string().trim().min(1, 'Informe um nome para a opção.').max(80),
@@ -512,42 +400,25 @@ router.post('/:id/options', loadEditablePlan, (req, res) => {
       error: `O horário "${slotTitle(data.slot)}" não faz parte da configuração de ${req.planRow.mealsPerDay} refeições por dia.`,
     });
   }
-  const count = db
-    .prepare('SELECT COUNT(*) AS total FROM plan_meal_options WHERE plan_id = ? AND slot = ?')
-    .get(req.planId, data.slot).total;
-  if (count >= MAX_OPTIONS_PER_SLOT) {
+  const options = await listPlanOptionsRaw(req.planId);
+  const slotOptions = options.filter((option) => option.slot === data.slot);
+  if (slotOptions.length >= MAX_OPTIONS_PER_SLOT) {
     return res.status(409).json({ error: `Cada refeição pode ter até ${MAX_OPTIONS_PER_SLOT} opções.` });
   }
-  if (optionDuplicate(req.planId, data.slot, data.title)) {
+  if (await optionDuplicate(req.planId, data.slot, data.title)) {
     return res.status(409).json({ error: 'Já existe uma opção com este nome nesta refeição.' });
   }
 
   const meta = SLOT_META[data.slot];
-  const optionId = db.transaction(() => {
-    ensureSlotContainers(req.planId, data.slot);
-    const maxOrder = db
-      .prepare('SELECT COALESCE(MAX(sort_order), 0) AS maxOrder FROM plan_meal_options WHERE plan_id = ? AND slot = ?')
-      .get(req.planId, data.slot).maxOrder;
-    const result = db
-      .prepare(
-        `INSERT INTO plan_meal_options (plan_id, slot, title, time, guidance, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        req.planId,
-        data.slot,
-        data.title,
-        data.time || meta.defaultTime,
-        data.guidance || '',
-        maxOrder + 1,
-      );
-    return Number(result.lastInsertRowid);
-  })();
-
-  res.status(201).json({ plan: touchPlan(req.planId), optionId });
+  const maxOrder = slotOptions.reduce(
+    (max, option) => Math.max(max, Number(option.sortOrder) || 0),
+    0,
+  );
+  const optionId = await createMealOptionRecord(req.planRow, data, maxOrder + 1, meta);
+  res.status(201).json({ plan: await touchPlan(req.planId), optionId });
 });
 
-router.put('/options/:optionId', loadOption, (req, res) => {
+router.put('/options/:optionId', loadOption, async (req, res) => {
   const schema = z.object({
     title: z.string().trim().min(1, 'Informe um nome para a opção.').max(80).optional(),
     time: z.string().regex(TIME_RE, 'Horário inválido. Use HH:MM.').optional(),
@@ -557,32 +428,27 @@ router.put('/options/:optionId', loadOption, (req, res) => {
   if (!data) return;
 
   const title = data.title ?? req.option.title;
-  if (data.title && optionDuplicate(req.planId, req.option.slot, title, req.option.id)) {
+  if (data.title && (await optionDuplicate(req.planId, req.option.slot, title, req.option.id))) {
     return res.status(409).json({ error: 'Já existe uma opção com este nome nesta refeição.' });
   }
   const meta = SLOT_META[req.option.slot];
-  db.prepare('UPDATE plan_meal_options SET title = ?, time = ?, guidance = ? WHERE id = ?').run(
+  await updateMealOptionRecord(req.option, {
     title,
-    data.time ?? req.option.time ?? meta?.defaultTime ?? '12:00',
-    data.guidance ?? req.option.guidance ?? '',
-    req.option.id,
-  );
-  res.json({ plan: touchPlan(req.planId) });
+    time: data.time ?? req.option.time ?? meta?.defaultTime ?? '12:00',
+    guidance: data.guidance ?? req.option.guidance ?? '',
+  });
+  res.json({ plan: await touchPlan(req.planId) });
 });
 
-router.delete('/options/:optionId', loadOption, (req, res) => {
+router.delete('/options/:optionId', loadOption, async (req, res) => {
   const { planId } = req;
-  const slot = req.option.slot;
-  db.transaction(() => {
-    db.prepare('DELETE FROM plan_meal_options WHERE id = ?').run(req.option.id);
-    removeOrphanOptionContainers(planId, slot);
-  })();
-  res.json({ plan: touchPlan(planId) });
+  await deleteMealOptionCascade(req.planRow, req.option);
+  res.json({ plan: await touchPlan(planId) });
 });
 
 // ---------- Itens de uma opção ----------
 
-router.post('/options/:optionId/items', loadOption, (req, res) => {
+router.post('/options/:optionId/items', loadOption, async (req, res) => {
   const schema = z.object({
     foodId: z.coerce.number().int('Alimento inválido.').positive('Selecione um alimento.'),
     amountG: z.coerce
@@ -593,20 +459,14 @@ router.post('/options/:optionId/items', loadOption, (req, res) => {
   });
   const data = parseBody(schema, req, res);
   if (!data) return;
-  const food = getFoodRow(data.foodId);
+  const food = await getFoodRow(data.foodId);
   if (!food) return res.status(404).json({ error: 'Alimento não encontrado.' });
 
-  const maxOrder = db
-    .prepare('SELECT COALESCE(MAX(sort_order), 0) AS maxOrder FROM plan_meal_option_items WHERE option_id = ?')
-    .get(req.option.id).maxOrder;
-  db.prepare(
-    `INSERT INTO plan_meal_option_items (option_id, food_id, amount_g, note, sort_order)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).run(req.option.id, data.foodId, data.amountG, data.note, maxOrder + 1);
-  res.status(201).json({ plan: touchPlan(req.planId), optionId: req.option.id });
+  await createOptionItemRecord(req.option, data);
+  res.status(201).json({ plan: await touchPlan(req.planId), optionId: req.option.id });
 });
 
-router.put('/option-items/:itemId', loadOptionItem, (req, res) => {
+router.put('/option-items/:itemId', loadOptionItem, async (req, res) => {
   const schema = z.object({
     amountG: z.coerce
       .number({ message: 'Quantidade inválida.' })
@@ -616,25 +476,21 @@ router.put('/option-items/:itemId', loadOptionItem, (req, res) => {
   });
   const data = parseBody(schema, req, res);
   if (!data) return;
-  db.prepare('UPDATE plan_meal_option_items SET amount_g = ?, note = ? WHERE id = ?').run(
-    data.amountG,
-    data.note ?? req.optionItem.note ?? '',
-    req.optionItem.id,
-  );
-  res.json({ plan: touchPlan(req.planId) });
+  await updateOptionItemRecord(req.optionItem, data);
+  res.json({ plan: await touchPlan(req.planId) });
 });
 
-router.delete('/option-items/:itemId', loadOptionItem, (req, res) => {
-  db.prepare('DELETE FROM plan_meal_option_items WHERE id = ?').run(req.optionItem.id);
-  res.json({ plan: touchPlan(req.planId) });
+router.delete('/option-items/:itemId', loadOptionItem, async (req, res) => {
+  await deleteOptionItemRecord(req.optionItem);
+  res.json({ plan: await touchPlan(req.planId) });
 });
 
 // ---------- Compras do plano ----------
 
-router.get('/:id/shopping', (req, res) => {
+router.get('/:id/shopping', async (req, res) => {
   const planId = parseId(req.params.id);
   if (!planId) return res.status(400).json({ error: 'Cardápio inválido.' });
-  const row = getPlanRow(planId);
+  const row = await getPlanRow(planId);
   if (!row) return res.status(404).json({ error: 'Cardápio não encontrado.' });
   if (!canReadPlan(req.user, row)) return res.status(403).json({ error: 'Acesso negado.' });
   if (req.user.role === 'client' && row.status !== 'active') {
@@ -643,7 +499,7 @@ router.get('/:id/shopping', (req, res) => {
 
   const query = parseShoppingQuery(req.query);
   if (query.error) return res.status(400).json({ error: query.error });
-  res.json(buildPlanShopping(planId, { startDate: query.startDate, days: query.days }));
+  res.json(await buildPlanShopping(planId, { startDate: query.startDate, days: query.days }));
 });
 
 export default router;

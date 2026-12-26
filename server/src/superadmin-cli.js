@@ -34,7 +34,7 @@ function readOption(name) {
 }
 
 const { DEFAULT_SUPERADMIN, saveSuperadmin } = await import('./superadmin.js');
-const { dbPath } = await import('./db.js');
+const { isMemoryBackend } = await import('./store.js');
 
 const name = (readOption('--name') || process.env.SUPERADMIN_NAME || DEFAULT_SUPERADMIN.name).trim();
 const email = (readOption('--email') || process.env.SUPERADMIN_EMAIL || DEFAULT_SUPERADMIN.email)
@@ -51,8 +51,8 @@ if (password.length < 6) {
   process.exit(1);
 }
 
-const result = saveSuperadmin({ name, email, password });
-console.log(`Banco: ${dbPath}`);
+const result = await saveSuperadmin({ name, email, password });
+console.log(`Backend: ${isMemoryBackend() ? 'memória' : 'Firestore'}`);
 console.log(
   result.created
     ? `Conta superadmin criada: ${result.name} <${result.email}> (papel admin)`

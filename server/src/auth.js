@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
-import { db } from './db.js';
-import { getUserById, mapUser } from './helpers.js';
+import { getClientIdForUser, getUserById } from './repo.js';
+import { mapUser } from './helpers.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'nutriplano-dev-secret-change-me';
 const JWT_EXPIRES_IN = '7d';
@@ -9,20 +9,25 @@ export function signToken(user) {
   return jwt.sign({ sub: user.id, role: user.role }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
 }
 
-export function requireAuth(req, res, next) {
+export async function requireAuth(req, res, next) {
   const header = req.headers.authorization || '';
   const [scheme, token] = header.split(' ');
   if (scheme !== 'Bearer' || !token) {
     return res.status(401).json({ error: 'Não autenticado.' });
   }
+  let payload;
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
-    const user = getUserById(payload.sub);
+    payload = jwt.verify(token, JWT_SECRET);
+  } catch {
+    return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
+  }
+  try {
+    const user = await getUserById(payload.sub);
     if (!user) return res.status(401).json({ error: 'Sessão inválida.' });
     req.user = user;
     return next();
-  } catch {
-    return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
+  } catch (error) {
+    return next(error);
   }
 }
 
@@ -55,13 +60,11 @@ export function canEditClient(user, clientRow) {
   return user.role === 'nutritionist' && clientRow.nutritionistId === user.id;
 }
 
-export function clientIdForUser(user) {
-  if (!user || user.role !== 'client') return null;
-  const row = db.prepare('SELECT id FROM clients WHERE user_id = ?').get(user.id);
-  return row?.id ?? null;
+export async function clientIdForUser(user) {
+  return getClientIdForUser(user);
 }
 
-export function authPayload(userRow) {
+export async function authPayload(userRow) {
   const user = mapUser(userRow);
-  return { token: signToken(userRow), user, clientId: clientIdForUser(userRow) };
+  return { token: signToken(userRow), user, clientId: await getClientIdForUser(userRow) };
 }

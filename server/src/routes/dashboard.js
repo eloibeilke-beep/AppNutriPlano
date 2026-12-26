@@ -1,19 +1,24 @@
 import { Router } from 'express';
-import { db } from '../db.js';
 import { requireAuth, requireStaff } from '../auth.js';
 import { addDaysISO, parseISODate, round } from '../calc.js';
-import { hydratePlan, listClientRows, summarizeClient, todayISO } from '../helpers.js';
+import { todayISO } from '../helpers.js';
 import { isoWeekday } from '../mealSlots.js';
+import {
+  hydratePlan,
+  listClientRows,
+  listCompletionsByPlan,
+  summarizeClient,
+} from '../repo.js';
 import { buildPlanShopping } from '../shoppingService.js';
 
 const router = Router();
 router.use(requireAuth, requireStaff);
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   const includeAll = req.user.role === 'admin';
   const today = todayISO();
-  const rows = listClientRows(req.user.id, includeAll);
-  const clients = rows.map((row) => summarizeClient(row, req.user));
+  const rows = await listClientRows(req.user.id, includeAll);
+  const clients = await Promise.all(rows.map((row) => summarizeClient(row, req.user)));
 
   // Hidrata os planos ativos uma única vez para enriquecer resumos e calcular compras.
   const activePlanRows = rows
@@ -22,7 +27,7 @@ router.get('/', (req, res) => {
 
   const hydratedActivePlans = [];
   for (const active of activePlanRows) {
-    const plan = hydratePlan(active.id);
+    const plan = await hydratePlan(active.id);
     if (!plan) continue;
     hydratedActivePlans.push(plan);
     const summary = clients.find((client) => client.id === plan.clientId);
@@ -31,6 +36,17 @@ router.get('/', (req, res) => {
       summary.activePlan.avgProtein = plan.avgTotals.protein;
       summary.activePlan.activeDays = plan.activeDays;
     }
+  }
+
+  // Completions dos planos ativos agrupadas por plano/data.
+  const completionsByPlan = new Map();
+  for (const plan of hydratedActivePlans) {
+    const completions = await listCompletionsByPlan(plan.id);
+    const byDate = new Map();
+    for (const completion of completions) {
+      byDate.set(completion.date, (byDate.get(completion.date) || 0) + 1);
+    }
+    completionsByPlan.set(plan.id, byDate);
   }
 
   // Adesão dos últimos 7 dias (por dia) e adesão média do período.
@@ -44,14 +60,7 @@ router.get('/', (req, res) => {
     for (const plan of hydratedActivePlans) {
       if (plan.startDate > date) continue;
       expected += plan.mealsPerDay;
-      const row = db
-        .prepare(
-          `SELECT COUNT(*) AS total FROM meal_completions mc
-           JOIN plan_meals pm ON pm.id = mc.meal_id
-           WHERE mc.client_id = ? AND pm.plan_id = ? AND mc.date = ?`,
-        )
-        .get(plan.clientId, plan.id, date);
-      completed += row?.total ?? 0;
+      completed += completionsByPlan.get(plan.id)?.get(date) ?? 0;
     }
     totalCompleted += completed;
     totalExpected += expected;
@@ -69,7 +78,7 @@ router.get('/', (req, res) => {
   // Custo estimado de compras para os próximos 30 dias de cada plano ativo.
   let monthlyShoppingCost = 0;
   for (const plan of hydratedActivePlans) {
-    const shopping = buildPlanShopping(plan.id, { startDate: today, days: 30 });
+    const shopping = await buildPlanShopping(plan.id, { startDate: today, days: 30 });
     monthlyShoppingCost += shopping?.summary?.totalCost ?? 0;
   }
 

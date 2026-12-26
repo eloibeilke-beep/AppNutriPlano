@@ -1,5 +1,10 @@
 import bcrypt from 'bcryptjs';
-import { db, nowISO } from './db.js';
+import {
+  createUserRecord,
+  findUserByEmail,
+  listUsers,
+  updateUserRecord,
+} from './repo.js';
 
 /**
  * Conta de superadmin (papel "admin"): é o nível mais alto do sistema e o único
@@ -17,7 +22,7 @@ export const DEFAULT_SUPERADMIN = {
   avatarColor: 'orange',
 };
 
-function superadminFromEnv() {
+export function superadminFromEnv() {
   return {
     name: (process.env.SUPERADMIN_NAME || DEFAULT_SUPERADMIN.name).trim(),
     email: (process.env.SUPERADMIN_EMAIL || DEFAULT_SUPERADMIN.email).trim().toLowerCase(),
@@ -25,22 +30,22 @@ function superadminFromEnv() {
   };
 }
 
-function insertSuperadmin({ name, email, password }) {
-  const now = nowISO();
+async function insertSuperadmin({ name, email, password }) {
   const passwordHash = bcrypt.hashSync(password, 10);
-  const result = db
-    .prepare(
-      `INSERT INTO users (name, email, password_hash, role, avatar_color, created_at)
-       VALUES (?, ?, ?, 'admin', ?, ?)`,
-    )
-    .run(name, email, passwordHash, DEFAULT_SUPERADMIN.avatarColor, now);
+  const created = await createUserRecord({
+    name,
+    email,
+    passwordHash,
+    role: 'admin',
+    avatarColor: DEFAULT_SUPERADMIN.avatarColor,
+  });
   return {
-    id: Number(result.lastInsertRowid),
+    id: created.id,
     name,
     email,
     role: 'admin',
     avatarColor: DEFAULT_SUPERADMIN.avatarColor,
-    createdAt: now,
+    createdAt: created.createdAt,
   };
 }
 
@@ -49,23 +54,26 @@ function insertSuperadmin({ name, email, password }) {
  * - Se já existir, não altera nada (idempotente).
  * - Se não existir, cria a conta padrão (ou com os dados de ambiente).
  */
-export function ensureSuperadmin() {
-  const existing = db
-    .prepare("SELECT id, name, email FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")
-    .get();
-  if (existing) return { created: false, ...existing };
+export async function ensureSuperadmin() {
+  const users = await listUsers();
+  const existing = users.find((user) => user.role === 'admin');
+  if (existing) return { created: false, id: existing.id, name: existing.name, email: existing.email };
 
   const config = superadminFromEnv();
-  const emailOwner = db
-    .prepare('SELECT id, name, role FROM users WHERE lower(email) = ?')
-    .get(config.email);
+  const emailOwner = await findUserByEmail(config.email);
   if (emailOwner) {
     // O e-mail configurado já pertence a outra conta: promove a conta existente.
-    db.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(emailOwner.id);
-    return { created: false, promoted: true, id: emailOwner.id, name: emailOwner.name, email: config.email };
+    await updateUserRecord(emailOwner.id, { role: 'admin' });
+    return {
+      created: false,
+      promoted: true,
+      id: emailOwner.id,
+      name: emailOwner.name,
+      email: config.email,
+    };
   }
 
-  const created = insertSuperadmin(config);
+  const created = await insertSuperadmin(config);
   return { created: true, ...created };
 }
 
@@ -73,18 +81,21 @@ export function ensureSuperadmin() {
  * Cria uma conta de superadmin ou atualiza a existente com o mesmo e-mail
  * (nome, senha e papel). Usado pelo comando `npm run superadmin`.
  */
-export function saveSuperadmin({ name, email, password }) {
+export async function saveSuperadmin({ name, email, password }) {
   const normalizedEmail = String(email || '').trim().toLowerCase();
-  const existing = db.prepare('SELECT id FROM users WHERE lower(email) = ?').get(normalizedEmail);
+  const existing = await findUserByEmail(normalizedEmail);
   const passwordHash = bcrypt.hashSync(password, 10);
 
   if (existing) {
-    db.prepare(
-      `UPDATE users SET name = ?, email = ?, password_hash = ?, role = 'admin' WHERE id = ?`,
-    ).run(name, normalizedEmail, passwordHash, existing.id);
+    await updateUserRecord(existing.id, {
+      name,
+      email: normalizedEmail,
+      passwordHash,
+      role: 'admin',
+    });
     return { created: false, id: existing.id, name, email: normalizedEmail, role: 'admin' };
   }
 
-  const created = insertSuperadmin({ name, email: normalizedEmail, password });
+  const created = await insertSuperadmin({ name, email: normalizedEmail, password });
   return { created: true, ...created };
 }

@@ -1,8 +1,9 @@
 import bcrypt from 'bcryptjs';
-import { db, nowISO } from './db.js';
 import { SLOT_META, isoWeekday } from './mealSlots.js';
 import { formatISODate } from './calc.js';
-import { ensureSuperadmin } from './superadmin.js';
+import { DEFAULT_SUPERADMIN } from './superadmin.js';
+import { C, ALL_COLLECTIONS } from './repo.js';
+import { clearCollections, commitWrites, queryCollection, setCounter } from './store.js';
 
 function dateOffset(days) {
   const date = new Date();
@@ -482,210 +483,286 @@ const MESSAGES = [
   { clientKey: 'fernanda', from: 'nutritionist', body: 'Bem-vinda, Fernanda! Assim que os resultados dos exames chegarem, monto seu cardápio vegetariano. Enquanto isso, foque em manter as refeições em horários regulares.', hours: 24, readHours: null },
 ];
 
-function clearAll() {
-  db.pragma('foreign_keys = OFF');
-  const tables = [
-    'meal_completions',
-    'messages',
-    'weight_logs',
-    'plan_meal_choices',
-    'plan_meal_option_items',
-    'plan_meal_options',
-    'plan_meal_items',
-    'plan_meals',
-    'plans',
-    'clients',
-    'foods',
-    'users',
-  ];
-  for (const table of tables) {
-    db.prepare(`DELETE FROM ${table}`).run();
-  }
-  db.prepare(`DELETE FROM sqlite_sequence WHERE name IN (${tables.map(() => '?').join(', ')})`).run(...tables);
-  db.pragma('foreign_keys = ON');
+function nowISO() {
+  return new Date().toISOString();
 }
 
-function seedDatabase() {
+/**
+ * Monta todos os documentos do seed (equivalente ao antigo seed SQLite, com os
+ * mesmos IDs numéricos) para gravar em lote no Firestore ou na memória.
+ */
+function buildSeedWrites() {
   const now = nowISO();
+  const writes = [];
+
+  let userSeq = 0;
+  let clientSeq = 0;
+  let foodSeq = 0;
+  let planSeq = 0;
+  let mealSeq = 0;
+  let itemSeq = 0;
+  let optionSeq = 0;
+  let optionItemSeq = 0;
+  let messageSeq = 0;
+  let weightSeq = 0;
+  let completionSeq = 0;
+
+  const add = (collection, id, data) => {
+    writes.push({ op: 'set', collection, id: String(id), data });
+  };
 
   // Conta superadmin (papel admin): cria e gerencia as contas de nutricionista
-  ensureSuperadmin();
+  const admin = {
+    name: (process.env.SUPERADMIN_NAME || DEFAULT_SUPERADMIN.name).trim(),
+    email: (process.env.SUPERADMIN_EMAIL || DEFAULT_SUPERADMIN.email).trim().toLowerCase(),
+    password: process.env.SUPERADMIN_PASSWORD || DEFAULT_SUPERADMIN.password,
+  };
+  const adminId = ++userSeq;
+  add(C.users, adminId, {
+    id: adminId,
+    name: admin.name,
+    email: admin.email,
+    emailLower: admin.email,
+    passwordHash: bcrypt.hashSync(admin.password, 10),
+    role: 'admin',
+    avatarColor: DEFAULT_SUPERADMIN.avatarColor,
+    createdAt: now,
+    clientId: null,
+  });
 
   // Usuária nutricionista (acessa o web admin)
-  const nutritionistHash = bcrypt.hashSync('nutri123', 10);
-  const nutritionistResult = db
-    .prepare(
-      `INSERT INTO users (name, email, password_hash, role, avatar_color, created_at)
-       VALUES (?, ?, ?, 'nutritionist', 'emerald', ?)`,
-    )
-    .run('Dra. Marina Costa', 'nutri@nutriplano.app', nutritionistHash, now);
-  const nutritionistId = Number(nutritionistResult.lastInsertRowid);
+  const nutritionistId = ++userSeq;
+  const nutritionistEmail = 'nutri@nutriplano.app';
+  add(C.users, nutritionistId, {
+    id: nutritionistId,
+    name: 'Dra. Marina Costa',
+    email: nutritionistEmail,
+    emailLower: nutritionistEmail,
+    passwordHash: bcrypt.hashSync('nutri123', 10),
+    role: 'nutritionist',
+    avatarColor: 'emerald',
+    createdAt: now,
+    clientId: null,
+  });
 
   // Alimentos
-  const insertFood = db.prepare(
-    `INSERT INTO foods
-     (name, category, unit, unit_weight_g, cooking_factor, correction_factor, kcal, protein, carbs, fat, fiber,
-      price_per_kg, price_per_unit, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
+  const foodIds = new Map();
   for (const food of FOODS) {
-    insertFood.run(...food);
+    const foodId = ++foodSeq;
+    const [
+      name,
+      category,
+      unit,
+      unitWeightG,
+      cookingFactor,
+      correctionFactor,
+      kcal,
+      protein,
+      carbs,
+      fat,
+      fiber,
+      pricePerKg,
+      pricePerUnit,
+      notes,
+    ] = food;
+    add(C.foods, foodId, {
+      id: foodId,
+      name,
+      category,
+      unit,
+      unitWeightG,
+      cookingFactor,
+      correctionFactor,
+      kcal,
+      protein,
+      carbs,
+      fat,
+      fiber,
+      pricePerKg,
+      pricePerUnit,
+      notes,
+    });
+    foodIds.set(name, foodId);
   }
-  const foodIds = new Map(db.prepare('SELECT id, name FROM foods').all().map((row) => [row.name, row.id]));
 
-  // Clientes, usuários, medidas
+  // Clientes, usuários e medidas
   const clientIds = new Map();
   const userIds = new Map();
   const clientHash = bcrypt.hashSync('cliente123', 10);
-  const insertUser = db.prepare(
-    `INSERT INTO users (name, email, password_hash, role, avatar_color, created_at)
-     VALUES (?, ?, ?, 'client', ?, ?)`,
-  );
-  const insertClient = db.prepare(
-    `INSERT INTO clients
-     (user_id, nutritionist_id, phone, birth_date, sex, height_cm, goal, activity_level,
-      meals_per_day, restrictions, notes, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  const insertWeight = db.prepare(
-    `INSERT INTO weight_logs (client_id, date, weight_kg, waist_cm, notes, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-  );
 
   for (const seed of CLIENT_SEEDS) {
     const createdAt = timestampOffset(-45, 9, 0);
-    const userResult = insertUser.run(seed.name, seed.email, clientHash, seed.avatarColor, createdAt);
-    const userId = Number(userResult.lastInsertRowid);
+    const userId = ++userSeq;
+    const clientId = ++clientSeq;
     userIds.set(seed.key, userId);
-    const clientResult = insertClient.run(
-      userId,
-      nutritionistId,
-      seed.phone,
-      seed.birthDate,
-      seed.sex,
-      seed.heightCm,
-      seed.goal,
-      seed.activityLevel,
-      seed.mealsPerDay,
-      seed.restrictions,
-      seed.notes,
-      seed.status,
+    clientIds.set(seed.key, clientId);
+
+    add(C.users, userId, {
+      id: userId,
+      name: seed.name,
+      email: seed.email,
+      emailLower: seed.email.toLowerCase(),
+      passwordHash: clientHash,
+      role: 'client',
+      avatarColor: seed.avatarColor,
       createdAt,
-    );
-    clientIds.set(seed.key, Number(clientResult.lastInsertRowid));
+      clientId,
+    });
+    add(C.clients, clientId, {
+      id: clientId,
+      userId,
+      name: seed.name,
+      email: seed.email,
+      avatarColor: seed.avatarColor,
+      nutritionistId,
+      phone: seed.phone,
+      birthDate: seed.birthDate,
+      sex: seed.sex,
+      heightCm: seed.heightCm,
+      goal: seed.goal,
+      activityLevel: seed.activityLevel,
+      mealsPerDay: seed.mealsPerDay,
+      restrictions: seed.restrictions,
+      notes: seed.notes,
+      status: seed.status,
+      createdAt,
+    });
+
     for (const [offset, weightKg, waistCm] of seed.weights) {
-      insertWeight.run(
-        clientIds.get(seed.key),
-        dateOffset(offset),
+      const date = dateOffset(offset);
+      const weightId = ++weightSeq;
+      add(C.weightLogs, `${clientId}_${date}`, {
+        id: weightId,
+        clientId,
+        date,
         weightKg,
         waistCm,
-        null,
-        timestampOffset(offset, 7, 30),
-      );
+        notes: null,
+        createdAt: timestampOffset(offset, 7, 30),
+      });
     }
   }
 
-  // Planos, refeições e itens
-  const insertPlan = db.prepare(
-    `INSERT INTO plans (client_id, nutritionist_id, name, start_date, status, meals_per_day, notes, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  const insertMeal = db.prepare(
-    `INSERT INTO plan_meals (plan_id, weekday, slot, title, time, guidance, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  );
-  const insertItem = db.prepare(
-    `INSERT INTO plan_meal_items (meal_id, food_id, amount_g, note, sort_order) VALUES (?, ?, ?, ?, ?)`,
-  );
+  // Planos, refeições, itens, opções e escolhas
+  const planByClientKey = new Map();
+  const allMeals = [];
 
-  let plansCount = 0;
   for (const seed of CLIENT_SEEDS) {
     if (!seed.plan) continue;
     const clientId = clientIds.get(seed.key);
     const planSeed = seed.plan;
     const created = timestampOffset(planSeed.startOffset - 2, 10, 0);
-    const planResult = insertPlan.run(
+    const startDate = dateOffset(planSeed.startOffset);
+    const planId = ++planSeq;
+    planByClientKey.set(seed.key, { planId, status: planSeed.status });
+
+    add(C.plans, planId, {
+      id: planId,
       clientId,
       nutritionistId,
-      planSeed.name,
-      dateOffset(planSeed.startOffset),
-      planSeed.status,
-      planSeed.mealsPerDay,
-      planSeed.notes,
-      created,
-      now,
-    );
-    const planId = Number(planResult.lastInsertRowid);
-    plansCount += 1;
+      name: planSeed.name,
+      startDate,
+      status: planSeed.status,
+      mealsPerDay: planSeed.mealsPerDay,
+      notes: planSeed.notes,
+      createdAt: created,
+      updatedAt: now,
+      clientName: seed.name,
+      clientEmail: seed.email,
+      clientUserId: userIds.get(seed.key),
+      clientNutritionistId: nutritionistId,
+      clientDefaultMealsPerDay: seed.mealsPerDay,
+    });
 
+    const containerKeys = new Set();
     planSeed.days.forEach((day, weekday) => {
       for (const [slot, items] of Object.entries(day)) {
         const meta = SLOT_META[slot];
         if (!meta) continue;
         const guidance = GUIDANCE[seed.key]?.[slot] ?? '';
-        const mealResult = insertMeal.run(
+        const mealId = ++mealSeq;
+        const mealDoc = {
+          id: mealId,
           planId,
           weekday,
           slot,
-          meta.label,
-          meta.defaultTime,
+          title: meta.label,
+          time: meta.defaultTime,
           guidance,
-          meta.sort,
-        );
-        const mealId = Number(mealResult.lastInsertRowid);
+          sortOrder: meta.sort,
+        };
+        add(C.planMeals, mealId, mealDoc);
+        allMeals.push(mealDoc);
+        containerKeys.add(`${weekday}:${slot}`);
         items.forEach(([foodName, amountG], index) => {
           const foodId = foodIds.get(foodName);
           if (!foodId) throw new Error(`Alimento não encontrado no seed: ${foodName}`);
-          insertItem.run(mealId, foodId, amountG, '', index);
+          const itemId = ++itemSeq;
+          add(C.planMealItems, itemId, {
+            id: itemId,
+            planId,
+            mealId,
+            foodId,
+            amountG,
+            note: '',
+            sortOrder: index,
+          });
         });
       }
     });
 
     // Opções por refeição e escolhas de exemplo do paciente (Semana A / Semana B).
     if (planSeed.options) {
-      const findContainer = db.prepare(
-        'SELECT id FROM plan_meals WHERE plan_id = ? AND weekday = ? AND slot = ?',
-      );
-      const insertContainer = db.prepare(
-        `INSERT INTO plan_meals (plan_id, weekday, slot, title, time, guidance, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      );
-      const insertOption = db.prepare(
-        `INSERT INTO plan_meal_options (plan_id, slot, title, time, guidance, sort_order)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      );
-      const insertOptionItem = db.prepare(
-        `INSERT INTO plan_meal_option_items (option_id, food_id, amount_g, note, sort_order)
-         VALUES (?, ?, ?, ?, ?)`,
-      );
-      const insertChoice = db.prepare(
-        `INSERT INTO plan_meal_choices (plan_id, client_id, weekday, slot, week, option_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      );
       const optionIdsBySlot = new Map();
 
       for (const [slot, optionDefs] of Object.entries(planSeed.options)) {
         const meta = SLOT_META[slot];
         if (!meta) continue;
         for (let weekday = 0; weekday < 7; weekday += 1) {
-          if (!findContainer.get(planId, weekday, slot)) {
-            insertContainer.run(planId, weekday, slot, meta.label, meta.defaultTime, '', meta.sort);
-          }
+          const key = `${weekday}:${slot}`;
+          if (containerKeys.has(key)) continue;
+          const mealId = ++mealSeq;
+          const mealDoc = {
+            id: mealId,
+            planId,
+            weekday,
+            slot,
+            title: meta.label,
+            time: meta.defaultTime,
+            guidance: '',
+            sortOrder: meta.sort,
+          };
+          add(C.planMeals, mealId, mealDoc);
+          allMeals.push(mealDoc);
+          containerKeys.add(key);
         }
+
         const ids = [];
         optionDefs.forEach((optionDef, index) => {
-          const optionResult = insertOption.run(
+          const optionId = ++optionSeq;
+          add(C.planMealOptions, optionId, {
+            id: optionId,
             planId,
             slot,
-            optionDef.title,
-            optionDef.time || meta.defaultTime,
-            optionDef.guidance || '',
-            index,
-          );
-          const optionId = Number(optionResult.lastInsertRowid);
+            title: optionDef.title,
+            time: optionDef.time || meta.defaultTime,
+            guidance: optionDef.guidance || '',
+            sortOrder: index,
+          });
           ids.push(optionId);
           optionDef.items.forEach(([foodName, amountG], itemIndex) => {
             const foodId = foodIds.get(foodName);
             if (!foodId) throw new Error(`Alimento não encontrado no seed: ${foodName}`);
-            insertOptionItem.run(optionId, foodId, amountG, '', itemIndex);
+            const optionItemId = ++optionItemSeq;
+            add(C.planMealOptionItems, optionItemId, {
+              id: optionItemId,
+              planId,
+              optionId,
+              foodId,
+              amountG,
+              note: '',
+              sortOrder: itemIndex,
+            });
           });
         });
         optionIdsBySlot.set(slot, ids);
@@ -698,7 +775,15 @@ function seedDatabase() {
           weekdayChoices.forEach((optionIndex, weekday) => {
             const optionId = ids[optionIndex];
             if (optionId == null) return;
-            insertChoice.run(planId, clientId, weekday, slot, week, optionId, now);
+            add(C.planMealChoices, `${planId}_${weekday}_${slot}_${week}`, {
+              planId,
+              clientId,
+              weekday,
+              slot,
+              week,
+              optionId,
+              updatedAt: now,
+            });
           });
         });
       }
@@ -706,67 +791,106 @@ function seedDatabase() {
   }
 
   // Mensagens / orientações
-  const insertMessage = db.prepare(
-    `INSERT INTO messages (client_id, sender_id, body, created_at, read_at) VALUES (?, ?, ?, ?, ?)`,
-  );
   for (const message of MESSAGES) {
-    const senderId = message.from === 'nutritionist' ? nutritionistId : userIds.get(message.clientKey);
-    insertMessage.run(
-      clientIds.get(message.clientKey),
+    const messageId = ++messageSeq;
+    const senderId =
+      message.from === 'nutritionist' ? nutritionistId : userIds.get(message.clientKey);
+    add(C.messages, messageId, {
+      id: messageId,
+      clientId: clientIds.get(message.clientKey),
       senderId,
-      message.body,
-      hoursAgo(message.hours),
-      message.readHours == null ? null : hoursAgo(message.readHours),
-    );
+      body: message.body,
+      createdAt: hoursAgo(message.hours),
+      readAt: message.readHours == null ? null : hoursAgo(message.readHours),
+    });
   }
 
   // Histórico de refeições concluídas nos últimos 7 dias
-  const insertCompletion = db.prepare(
-    `INSERT OR IGNORE INTO meal_completions (client_id, meal_id, date, completed_at) VALUES (?, ?, ?, ?)`,
-  );
-  const mealsForDay = db.prepare(
-    `SELECT pm.id, pm.time FROM plan_meals pm
-     JOIN plans p ON p.id = pm.plan_id
-     WHERE p.client_id = ? AND p.status = 'active' AND pm.weekday = ?
-     ORDER BY pm.sort_order, pm.id`,
-  );
-
   for (const seed of CLIENT_SEEDS) {
     if (!seed.plan || seed.plan.status !== 'active' || !seed.adherence) continue;
     const clientId = clientIds.get(seed.key);
+    const planInfo = planByClientKey.get(seed.key);
     for (let index = 0; index < 7; index += 1) {
       const offset = index - 6; // -6 ... 0 (hoje)
       const date = dateOffset(offset);
       const parsed = new Date();
       parsed.setDate(parsed.getDate() + offset);
       const weekday = isoWeekday(parsed.getDay());
-      const meals = mealsForDay.all(clientId, weekday);
+      const meals = allMeals
+        .filter((meal) => meal.planId === planInfo.planId && meal.weekday === weekday)
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
       if (meals.length === 0) continue;
-      const completedCount = Math.min(meals.length, Math.max(1, Math.round(meals.length * seed.adherence[index])));
+      const completedCount = Math.min(
+        meals.length,
+        Math.max(1, Math.round(meals.length * seed.adherence[index])),
+      );
       for (let m = 0; m < completedCount; m += 1) {
-        const [hour, minute] = String(meals[m].time || '12:00').split(':').map(Number);
-        insertCompletion.run(clientId, meals[m].id, date, timestampOffset(offset, hour || 12, minute || 0));
+        const meal = meals[m];
+        const [hour, minute] = String(meal.time || '12:00').split(':').map(Number);
+        const completionId = ++completionSeq;
+        add(C.mealCompletions, `${clientId}_${meal.id}_${date}`, {
+          id: completionId,
+          clientId,
+          planId: meal.planId,
+          mealId: meal.id,
+          date,
+          completedAt: timestampOffset(offset, hour || 12, minute || 0),
+        });
       }
     }
   }
 
+  const counters = {
+    [C.users]: userSeq,
+    [C.clients]: clientSeq,
+    [C.foods]: foodSeq,
+    [C.plans]: planSeq,
+    [C.planMeals]: mealSeq,
+    [C.planMealItems]: itemSeq,
+    [C.planMealOptions]: optionSeq,
+    [C.planMealOptionItems]: optionItemSeq,
+    [C.messages]: messageSeq,
+    [C.weightLogs]: weightSeq,
+  };
+
+  add('meta', 'seed', {
+    schemaVersion: 2,
+    source: 'seed',
+    seededAt: now,
+    counters,
+  });
+
   return {
-    nutritionistId,
-    foods: FOODS.length,
-    clients: CLIENT_SEEDS.length,
-    plans: plansCount,
+    writes,
+    counters,
+    summary: {
+      nutritionistId,
+      foods: FOODS.length,
+      clients: CLIENT_SEEDS.length,
+      plans: planSeq,
+    },
   };
 }
 
-export function seedIfEmpty() {
-  const count = db.prepare('SELECT COUNT(*) AS total FROM users').get().total;
-  if (count > 0) return { seeded: false };
-  seedDatabase();
-  return { seeded: true };
+async function seedDatabase() {
+  await clearCollections(ALL_COLLECTIONS);
+  const { writes, counters, summary } = buildSeedWrites();
+  await commitWrites(writes);
+  for (const [collection, value] of Object.entries(counters)) {
+    await setCounter(collection, value);
+  }
+  return summary;
 }
 
-export function resetAndSeed() {
-  clearAll();
-  const result = seedDatabase();
-  return result;
+export async function seedIfEmpty() {
+  // Conta qualquer documento existente (inclusive sobras de schema antigo) para
+  // não sobrescrever um Firestore que ainda precisa ser migrado.
+  const existing = await queryCollection(C.users);
+  if (existing.length > 0) return { seeded: false };
+  const summary = await seedDatabase();
+  return { seeded: true, ...summary };
+}
+
+export async function resetAndSeed() {
+  return seedDatabase();
 }

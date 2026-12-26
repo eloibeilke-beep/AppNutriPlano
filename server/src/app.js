@@ -13,7 +13,7 @@ import plansRoutes from './routes/plans.js';
 import meRoutes from './routes/me.js';
 import dashboardRoutes from './routes/dashboard.js';
 import staffRoutes from './routes/staff.js';
-import { dbPath } from './db.js';
+import { isMemoryBackend } from './store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -46,7 +46,11 @@ app.use('/api', (req, res, next) => {
 });
 
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, service: 'nutriplano-api', database: dbPath === ':memory:' ? 'memory' : 'sqlite' });
+  res.json({
+    ok: true,
+    service: 'nutriplano-api',
+    database: isMemoryBackend() ? 'memory' : 'firestore',
+  });
 });
 
 const loginLimiter = rateLimit({

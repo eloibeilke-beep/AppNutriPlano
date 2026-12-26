@@ -11,7 +11,7 @@ let seedIfEmpty;
 
 beforeAll(async () => {
   ({ seedIfEmpty } = await import('../src/seed.js'));
-  seedIfEmpty();
+  await seedIfEmpty();
   ({ default: app } = await import('../src/app.js'));
 });
 

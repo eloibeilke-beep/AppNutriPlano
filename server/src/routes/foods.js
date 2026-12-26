@@ -1,8 +1,15 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { db } from '../db.js';
 import { requireAuth, requireStaff } from '../auth.js';
-import { getFoodRow, listFoodRows } from '../helpers.js';
+import {
+  createFoodRecord,
+  deleteFoodRecord,
+  findFoodByName,
+  foodIsInUse,
+  getFoodRow as findFoodRow,
+  listFoodRows,
+  updateFoodRecord,
+} from '../repo.js';
 import { optionalText, parseBody, parseId } from '../validate.js';
 
 const router = Router();
@@ -47,8 +54,8 @@ const foodSchema = z.object({
   notes: optionalText(500),
 });
 
-router.get('/', (req, res) => {
-  let foods = listFoodRows();
+router.get('/', async (req, res) => {
+  let foods = await listFoodRows();
   const search = String(req.query.search || '').trim().toLowerCase();
   if (search) {
     foods = foods.filter(
@@ -59,92 +66,41 @@ router.get('/', (req, res) => {
   res.json({ foods });
 });
 
-router.post('/', requireStaff, (req, res) => {
+router.post('/', requireStaff, async (req, res) => {
   const data = parseBody(foodSchema, req, res);
   if (!data) return;
-  const duplicate = db.prepare('SELECT id FROM foods WHERE lower(name) = lower(?)').get(data.name);
+  const duplicate = await findFoodByName(data.name);
   if (duplicate) return res.status(409).json({ error: 'Já existe um alimento com este nome.' });
 
-  const result = db
-    .prepare(
-      `INSERT INTO foods
-       (name, category, unit, unit_weight_g, cooking_factor, correction_factor, kcal, protein, carbs, fat, fiber,
-        price_per_kg, price_per_unit, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      data.name,
-      data.category,
-      data.unit,
-      data.unitWeightG,
-      data.cookingFactor,
-      data.correctionFactor,
-      data.kcal,
-      data.protein,
-      data.carbs,
-      data.fat,
-      data.fiber,
-      data.pricePerKg,
-      data.pricePerUnit,
-      data.notes,
-    );
-  res.status(201).json({ food: getFoodRow(Number(result.lastInsertRowid)) });
+  const food = await createFoodRecord(data);
+  res.status(201).json({ food });
 });
 
-router.put('/:id', requireStaff, (req, res) => {
+router.put('/:id', requireStaff, async (req, res) => {
   const foodId = parseId(req.params.id);
   if (!foodId) return res.status(400).json({ error: 'Alimento inválido.' });
-  if (!getFoodRow(foodId)) return res.status(404).json({ error: 'Alimento não encontrado.' });
+  if (!(await findFoodRow(foodId))) return res.status(404).json({ error: 'Alimento não encontrado.' });
 
   const data = parseBody(foodSchema, req, res);
   if (!data) return;
-  const duplicate = db
-    .prepare('SELECT id FROM foods WHERE lower(name) = lower(?) AND id != ?')
-    .get(data.name, foodId);
+  const duplicate = await findFoodByName(data.name, foodId);
   if (duplicate) return res.status(409).json({ error: 'Já existe um alimento com este nome.' });
 
-  db.prepare(
-    `UPDATE foods SET name = ?, category = ?, unit = ?, unit_weight_g = ?, cooking_factor = ?,
-       correction_factor = ?, kcal = ?, protein = ?, carbs = ?, fat = ?, fiber = ?,
-       price_per_kg = ?, price_per_unit = ?, notes = ?
-     WHERE id = ?`,
-  ).run(
-    data.name,
-    data.category,
-    data.unit,
-    data.unitWeightG,
-    data.cookingFactor,
-    data.correctionFactor,
-    data.kcal,
-    data.protein,
-    data.carbs,
-    data.fat,
-    data.fiber,
-    data.pricePerKg,
-    data.pricePerUnit,
-    data.notes,
-    foodId,
-  );
-  res.json({ food: getFoodRow(foodId) });
+  const food = await updateFoodRecord(foodId, data);
+  res.json({ food });
 });
 
-router.delete('/:id', requireStaff, (req, res) => {
+router.delete('/:id', requireStaff, async (req, res) => {
   const foodId = parseId(req.params.id);
   if (!foodId) return res.status(400).json({ error: 'Alimento inválido.' });
-  if (!getFoodRow(foodId)) return res.status(404).json({ error: 'Alimento não encontrado.' });
+  if (!(await findFoodRow(foodId))) return res.status(404).json({ error: 'Alimento não encontrado.' });
 
-  const inUse = db
-    .prepare(
-      `SELECT (SELECT COUNT(*) FROM plan_meal_items WHERE food_id = ?) +
-              (SELECT COUNT(*) FROM plan_meal_option_items WHERE food_id = ?) AS total`,
-    )
-    .get(foodId, foodId);
-  if (inUse.total > 0) {
+  if (await foodIsInUse(foodId)) {
     return res.status(409).json({
       error: 'Este alimento está em uso em cardápios e não pode ser excluído. Edite-o ou remova-o dos cardápios primeiro.',
     });
   }
-  db.prepare('DELETE FROM foods WHERE id = ?').run(foodId);
+  await deleteFoodRecord(foodId);
   res.json({ ok: true });
 });
 

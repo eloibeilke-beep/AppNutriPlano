@@ -18,11 +18,14 @@ for (const envFile of [path.join(repoRoot, '.env'), path.join(serverRoot, '.env'
 }
 
 const { seedIfEmpty } = await import('./seed.js');
-seedIfEmpty();
+const seeded = await seedIfEmpty();
+if (seeded.seeded) {
+  console.log('  [seed] Dados de demonstração criados no backend configurado.');
+}
 
 // Bancos já existentes (anteriores ao superadmin) recebem a conta padrão uma única vez.
 const { ensureSuperadmin } = await import('./superadmin.js');
-const superadmin = ensureSuperadmin();
+const superadmin = await ensureSuperadmin();
 if (superadmin.created) {
   console.log(`  [superadmin] Conta criada: ${superadmin.email}`);
 }
