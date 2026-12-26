@@ -144,12 +144,14 @@ function OptionFormModal({
   open,
   slot,
   option,
+  optionIndex,
   onClose,
   onSave,
 }: {
   open: boolean;
   slot: SlotKey | null;
   option: PlanOption | null;
+  optionIndex: number;
   onClose: () => void;
   onSave: (data: { title: string; time: string; guidance: string }) => Promise<void>;
 }) {
@@ -162,11 +164,12 @@ function OptionFormModal({
 
   useEffect(() => {
     if (!open || !slot) return;
-    setTitle(option?.title ?? '');
+    // Se for nova opção, gera nome automático "Opção N"
+    setTitle(option?.title ?? `Opção ${optionIndex + 1}`);
     setTime(option?.time || SLOT_META[slot].defaultTime);
     setGuidance(option?.guidance || '');
     setError(null);
-  }, [open, slot, option]);
+  }, [open, slot, option, optionIndex]);
 
   const handleSubmit = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -203,7 +206,7 @@ function OptionFormModal({
             ? `Nova opção · ${meta.label}`
             : 'Opção de refeição'
       }
-      subtitle="Esta opção fica disponível para o paciente escolher em cada dia da semana."
+      subtitle="Dê um nome e horário para esta opção. Depois adicione os alimentos."
       headerIcon={
         <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-brand-50 text-brand-700">
           <ListChecks className="h-5 w-5" />
@@ -216,7 +219,7 @@ function OptionFormModal({
           </button>
           <button type="submit" form="option-form" className="btn btn-primary" disabled={saving}>
             {saving ? <Spinner className="h-4 w-4" /> : <Save className="h-4 w-4" />}
-            Salvar opção
+            {option ? 'Salvar' : 'Criar e adicionar alimentos'}
           </button>
         </>
       }
@@ -241,6 +244,7 @@ function OptionFormModal({
               maxLength={80}
               autoFocus
             />
+            <p className="field-hint">Pode deixar o nome gerado ou personalizar.</p>
           </div>
           <div>
             <label className="label" htmlFor="option-time">
@@ -266,7 +270,7 @@ function OptionFormModal({
             onChange={(event) => setGuidance(event.target.value)}
             placeholder="Ex.: Opção proteica para começar o dia. Troque a fruta por outra de mesma porção."
             maxLength={500}
-            rows={4}
+            rows={3}
           />
           <p className="field-hint">Aparece apenas quando o paciente escolher esta opção.</p>
         </div>
@@ -308,12 +312,16 @@ export function PlanOptionsPanel({
           method: 'PUT',
           body: data,
         })
-      : await api<{ plan: Plan }>(`/api/plans/${plan.id}/options`, {
+      : await api<{ plan: Plan; optionId: number }>(`/api/plans/${plan.id}/options`, {
           method: 'POST',
           body: { slot, ...data },
         });
     onPlanChange(result.plan);
-    toast(option ? 'Opção atualizada.' : 'Opção adicionada.');
+    toast(option ? 'Opção atualizada.' : 'Opção criada. Adicione os alimentos agora.');
+    // Se for nova opção, abre o picker de alimentos imediatamente
+    if (!option && 'optionId' in result) {
+      setPickerOptionId(result.optionId);
+    }
   };
 
   const addOptionItem = async (foodId: number, amountG: number) => {
@@ -545,6 +553,7 @@ export function PlanOptionsPanel({
         open={formTarget !== null}
         slot={formTarget?.slot ?? null}
         option={formTarget?.option ?? null}
+        optionIndex={formTarget ? (optionsBySlot[formTarget.slot]?.length ?? 0) : 0}
         onClose={() => setFormTarget(null)}
         onSave={(data) => {
           if (!formTarget) return Promise.resolve();
